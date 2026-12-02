@@ -10,13 +10,15 @@ const app = fs.readFileSync(path.join(__dirname, '../public/js/app.js'), 'utf8')
 const css = fs.readFileSync(path.join(__dirname, '../public/css/app.css'), 'utf8');
 const baseCss = fs.readFileSync(path.join(__dirname, '../public/css/base.css'), 'utf8');
 
-test('analysis tabs remain Overview and Resume Details only', () => {
+test('analysis tabs contain Overview, Role Requirements and Resume Details', () => {
   const tablist = html.match(/<div id="tabs"[\s\S]*?<\/div>/)?.[0] || '';
   assert.match(tablist, /id="tabOverview"/);
   assert.match(tablist, /id="tabDetails"/);
-  assert.equal((tablist.match(/role="tab"/g) || []).length, 2);
+  assert.match(tablist, /id="tabRequirements"/);
+  assert.equal((tablist.match(/role="tab"/g) || []).length, 3);
   assert.doesNotMatch(html, /tabQuestions/);
-  assert.match(css, /\.tabs\s*\{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+  const studioCss = fs.readFileSync(path.join(__dirname, '../public/css/studio.css'), 'utf8');
+  assert.match(studioCss, /\.ri-studio \.tabs\s*\{[^}]*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
 });
 
 test('Overview preparation navigates to Step 3 without making a generation request', () => {
@@ -25,7 +27,7 @@ test('Overview preparation navigates to Step 3 without making a generation reque
   assert.match(handler, /categoryWorkflowEntered = true/);
   assert.match(handler, /setStep\(2\)/);
   assert.doesNotMatch(handler, /fetch\(/);
-  assert.match(app, /stepQuestions'\)\.disabled = !state\.current \|\| !state\.categoryWorkflowEntered/);
+  assert.match(app, /stepQuestions'\)\.disabled = !state\.current \|\| !state\.authenticated \|\| state\.uploadBusy/);
 });
 
 test('Step 3 uses one category navigator and selected-category workspace with live preparation progress', () => {
@@ -73,9 +75,9 @@ test('category switching renders only that category set and does not discard oth
   assert.doesNotMatch(selector, /state\.categoryQuestions\s*=/, 'Selecting a category must not replace generated sets');
   assert.doesNotMatch(selector, /fetch\(|generateCategory\(/);
   assert.match(app, /const record = selected && state\.categoryQuestions\[selected\.id\]/);
-  assert.match(app, /categoryQuestionList'\)\.replaceChildren\(\)/);
-  assert.match(app, /record\.questions\.forEach\(\(question, index\) =>/);
-  assert.match(app, /renderQuestionPractice\(item, question, index, selected\.id\)/);
+  assert.match(app, /questionList\.replaceChildren\(\)/);
+  assert.match(app, /const question = record\.questions\[questionIndex\]/);
+  assert.match(app, /renderQuestionPractice\(item, question, questionIndex, selected\.id\)/);
   assert.match(app, /state\.categoryQuestions = Object\.create\(null\)/);
   assert.match(app, /state\.categoryQuestions\[categoryId\] =/);
 });
@@ -158,7 +160,7 @@ test('each generated question renders a text answer field and an individual eval
   assert.match(app, /textarea\.maxLength = 8000/);
   assert.match(app, /answerLabel\.htmlFor = fieldId/);
   assert.match(app, /Evaluate answer/);
-  assert.match(app, /renderEvaluation\(answerPanel, question\.evaluation\)/);
+  assert.match(app, /renderEvaluation\(answerPanel, answer === text\(question\.answer\) \? question\.evaluation : null\)/);
   assert.match(app, /evaluation\.score/);
   assert.match(app, /evaluation\.feedback/);
   assert.match(app, /evaluation\.strengths/);
@@ -182,7 +184,7 @@ test('an evaluating question locks its own evaluate button and exposes accessibl
 
 test('answers are submitted individually and saved practice is restored for the resume', () => {
   assert.match(app, /questions\/\$\{encodeURIComponent\(categoryId\)\}\/\$\{questionIndex\}\/evaluate/);
-  assert.match(app, /body: JSON\.stringify\(\{ answer \}\)/);
+  assert.match(app, /body: JSON\.stringify\(\{ answer, revision: synced\.revision, question: question\.question \}\)/);
   assert.match(app, /question\.answer = data\.answer/);
   assert.match(app, /question\.evaluation = data\.evaluation/);
   assert.match(app, /\/practice`/);

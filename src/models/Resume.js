@@ -31,6 +31,7 @@ const parsedResumeSchema = nested({
     responsibilities: [String],
   })],
   education: [educationSchema],
+  coursework: { type: [String], default: undefined },
   certifications: [String],
   meta: nested({
     sectionsDetected: [String],

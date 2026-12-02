@@ -1,0 +1,193 @@
+/* Compact saved-interview table below Step 01. No changes to global workspace layout. */
+.ri-studio .recent-sessions {
+  margin: 24px 0 0;
+  padding: 0;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--ri-stroke);
+  border-radius: 16px;
+  background: var(--ri-surface);
+  box-shadow: none;
+}
+.ri-studio .recent-sessions-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  padding: 23px 25px 21px;
+}
+.ri-studio .recent-sessions-heading h2 {
+  margin: 5px 0 5px;
+  font-size: 19px;
+  line-height: 1.35;
+  font-weight: 700;
+  letter-spacing: -.025em;
+}
+.ri-studio .recent-sessions-heading .helper {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.ri-studio .recent-sessions-tools {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-shrink: 0;
+}
+.ri-studio .recent-session-count { font-size: 11px; color: var(--ri-muted); white-space: nowrap; }
+.ri-studio .recent-sessions-toggle {
+  min-height: 34px;
+  padding: 6px 9px;
+  color: var(--ri-accent);
+  font-size: 11px;
+}
+.ri-studio .recent-sessions-list {
+  display: block;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ri-studio .recent-session-row {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) minmax(155px, 190px) auto;
+  gap: 18px;
+  align-items: center;
+  min-height: 90px;
+  padding: 16px 25px;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--ri-stroke);
+  border-radius: 0;
+  background: transparent;
+  transition: background-color .15s ease;
+}
+.ri-studio .recent-session-row:hover { background: color-mix(in srgb, var(--ri-soft) 32%, var(--ri-surface)); }
+.ri-studio .recent-session-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  color: var(--ri-accent);
+  background: var(--ri-panel-2);
+  border: 1px solid var(--ri-stroke);
+  border-radius: 11px;
+}
+.ri-studio .recent-session-icon svg { display: block; width: 18px; height: 18px; }
+.ri-studio .recent-session-info { display: grid; gap: 4px; min-width: 0; }
+.ri-studio .recent-session-role { font-size: 13px; line-height: 1.4; font-weight: 700; overflow-wrap: anywhere; }
+.ri-studio .recent-session-file { font-size: 11px; color: var(--ri-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ri-studio .recent-session-date { font-size: 10px; color: var(--ri-muted); }
+.ri-studio .recent-session-progress-group { display: grid; gap: 8px; min-width: 0; }
+.ri-studio .recent-session-progress-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ri-studio .recent-session-progress-count { font-size: 10px; color: var(--ri-muted); white-space: nowrap; }
+.ri-studio .recent-session-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  border-radius: 6px;
+  padding: 4px 7px;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.25;
+  white-space: nowrap;
+  background: var(--ri-panel-2);
+  color: var(--ri-muted);
+}
+.ri-studio .recent-session-badge[data-status="complete"] { background: var(--ri-soft); color: var(--ri-success); }
+.ri-studio .recent-session-progress { height: 5px; width: 100%; overflow: hidden; background: var(--ri-track); border-radius: 20px; }
+.ri-studio .recent-session-progress-fill { height: 100%; width: 0; background: var(--ri-accent); border-radius: inherit; }
+.ri-studio .recent-session-open {
+  min-width: 100px;
+  min-height: 38px;
+  padding: 7px 14px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 9px;
+  flex-shrink: 0;
+}
+.ri-studio .recent-session-open:focus-visible,
+.ri-studio .recent-sessions-toggle:focus-visible { outline: 2px solid var(--ri-accent); outline-offset: 3px; }
+.ri-studio #sessionStatus { margin: 0 24px 15px; }
+.ri-studio #sessionStatus:empty { display: none; }
+/* History is a Step 1 convenience. Do not display it alongside interview questions. */
+.ri-studio .app-main[data-ri-step="2"] .recent-sessions,
+.ri-studio .app-main[data-ri-step="3"] .recent-sessions { display: none; }
+@media (max-width: 800px) {
+  .ri-studio .recent-session-row { grid-template-columns: 40px minmax(0, 1fr) auto; gap: 12px 15px; }
+  .ri-studio .recent-session-progress-group { grid-column: 2; }
+  .ri-studio .recent-session-open { grid-column: 3; grid-row: 1 / span 2; }
+}
+@media (max-width: 600px) {
+  .ri-studio .recent-sessions { margin-top: 18px; border-radius: 13px; }
+  .ri-studio .recent-sessions-heading { padding: 19px 17px 17px; align-items: flex-start; gap: 12px; }
+  .ri-studio .recent-sessions-heading h2 { font-size: 17px; }
+  .ri-studio .recent-sessions-tools { flex-direction: column; gap: 4px; align-items: flex-end; }
+  .ri-studio .recent-session-row { grid-template-columns: 36px minmax(0, 1fr); gap: 12px; padding: 15px 17px; }
+  .ri-studio .recent-session-icon { width: 36px; height: 36px; }
+  .ri-studio .recent-session-progress-group { grid-column: 2; }
+  .ri-studio .recent-session-open { grid-column: 2; grid-row: auto; justify-self: start; width: auto; min-width: 104px; margin-top: 2px; }
+  .ri-studio #sessionStatus { margin: 0 17px 15px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ri-studio .recent-session-row { transition: none; }
+}
+
+/* Focused addition: a discreet trash action beside Continue, plus confirmation dialog. */
+.ri-studio .recent-session-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
+.ri-studio .recent-session-delete {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 38px; min-width: 38px; height: 38px; min-height: 38px; padding: 0;
+  border: 1px solid var(--ri-stroke); border-radius: 9px;
+  background: transparent; color: var(--ri-muted);
+}
+.ri-studio .recent-session-delete svg { display: block; width: 17px; height: 17px; }
+.ri-studio .recent-session-delete:hover:not(:disabled) {
+  color: #f4a2a9; border-color: #ad5961; background: color-mix(in srgb, #ad5961 12%, var(--ri-surface));
+}
+.ri-studio .recent-session-delete:focus-visible { outline: 2px solid var(--ri-accent); outline-offset: 3px; }
+.ri-studio .session-delete-feedback { margin: 14px 0 0; }
+.ri-studio .interview-delete-dialog {
+  width: min(480px, calc(100vw - 32px)); max-width: 100%; max-height: calc(100dvh - 36px);
+  padding: 0; overflow-y: auto; border: 1px solid var(--ri-stroke);
+  border-radius: 16px; background: var(--ri-surface); color: var(--ri-text);
+  box-shadow: 0 24px 90px rgba(0, 0, 0, .4);
+}
+.ri-studio .interview-delete-dialog::backdrop { background: rgba(5, 11, 22, .73); backdrop-filter: blur(3px); }
+.ri-studio .delete-session-dialog-body { padding: 28px; }
+.ri-studio .delete-session-dialog-heading { display: flex; align-items: center; gap: 15px; }
+.ri-studio .delete-session-dialog-heading .eyebrow { color: #eb929a; font-size: 10px; }
+.ri-studio .delete-session-dialog-heading h2 { font-size: 22px; letter-spacing: -.035em; margin: 4px 0 0; }
+.ri-studio .delete-session-dialog-icon {
+  display: grid; place-items: center; width: 46px; height: 46px; flex-shrink: 0;
+  border: 1px solid #a44d5666; border-radius: 12px; color: #f2a0a7; background: #b94a5517;
+}
+.ri-studio .delete-session-dialog-icon svg { display: block; width: 22px; height: 22px; }
+.ri-studio .delete-session-description { margin: 20px 0; font-size: 13px; line-height: 1.65; color: var(--ri-muted); }
+.ri-studio .delete-session-details { margin: 0; padding: 8px 16px; border: 1px solid var(--ri-stroke); border-radius: 10px; background: var(--ri-panel-2); }
+.ri-studio .delete-session-details > div { display: grid; grid-template-columns: 115px minmax(0, 1fr); gap: 12px; padding: 10px 0; }
+.ri-studio .delete-session-details > div + div { border-top: 1px solid var(--ri-stroke); }
+.ri-studio .delete-session-details dt { color: var(--ri-muted); font-size: 11px; }
+.ri-studio .delete-session-details dd { margin: 0; font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+.ri-studio .delete-session-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
+.ri-studio .delete-session-dialog-actions .btn { min-height: 41px; padding: 9px 16px; font-size: 12px; }
+.ri-studio .delete-session-confirm { background: #b43843; border: 1px solid #c7515c; color: #fff; font-weight: 700; }
+.ri-studio .delete-session-confirm:hover:not(:disabled) { background: #922934; }
+.ri-studio #deleteSessionError { margin-top: 16px; }
+@media (max-width: 800px) {
+  .ri-studio .recent-session-actions { grid-column: 3; grid-row: 1 / span 2; }
+  .ri-studio .recent-session-open { grid-column: auto; grid-row: auto; }
+}
+@media (max-width: 600px) {
+  .ri-studio .recent-session-actions { grid-column: 2; grid-row: auto; justify-content: flex-start; margin-top: 2px; }
+  .ri-studio .recent-session-open { margin-top: 0; }
+  .ri-studio .delete-session-dialog-body { padding: 22px 18px; }
+  .ri-studio .delete-session-details > div { grid-template-columns: 90px minmax(0, 1fr); }
+  .ri-studio .delete-session-dialog-actions { gap: 8px; }
+  .ri-studio .delete-session-dialog-actions .btn { flex: 1; }
+}
+
+/* Keep destructive-action labels readable on both themes. */
+html[data-theme="light"] .ri-studio .delete-session-dialog-heading .eyebrow,
+html[data-theme="light"] .ri-studio .delete-session-dialog-icon { color: #9c2935; }
+html[data-theme="light"] .ri-studio .recent-session-delete:hover:not(:disabled) { color: #9c2935; }

@@ -213,14 +213,21 @@ test('answer evaluation checks ownership, evaluates and persists answer plus sco
     return { relevance: 'good', score: 8.5, evidence: ['I would test valid and invalid requests.'], feedback: 'A relevant and well-structured answer with sound testing steps.',
       strengths: ['You covered valid and invalid cases.'], improvements: ['Mention boundary and authorization tests.'], model: 'llama3.2:latest' };
   });
+  let writeIndex = 0;
   const update = t.mock.method(Resume, 'updateOne', async (filter, change) => {
     assert.equal(filter['practice.categories.domain_fundamentals.questions.2.question'], 'How would you test API behavior 2?');
     const saved = change.$set;
-    assert.equal(saved['practice.categories.domain_fundamentals.questions.2.answer'], 'I would test valid and invalid requests.');
-    assert.equal(saved['practice.categories.domain_fundamentals.questions.2.evaluation'].score, 8.5);
-    assert.equal(saved['practice.categories.domain_fundamentals.questions.2.evaluation'].relevance, 'good');
-    assert.deepEqual(saved['practice.categories.domain_fundamentals.questions.2.evaluation'].evidence, ['I would test valid and invalid requests.']);
-    assert.match(saved['practice.categories.domain_fundamentals.questions.2.evaluation'].feedback, /well-structured/);
+    if (writeIndex++ === 0) {
+      // Persist and invalidate the old grade before inference.
+      assert.equal(saved['practice.categories.domain_fundamentals.questions.2.answer'], 'I would test valid and invalid requests.');
+      assert.equal(saved['practice.categories.domain_fundamentals.questions.2.answerRevision'], 1);
+      assert.equal(saved['practice.categories.domain_fundamentals.questions.2.evaluation'], null);
+    } else {
+      assert.equal(saved['practice.categories.domain_fundamentals.questions.2.evaluation'].score, 8.5);
+      assert.equal(saved['practice.categories.domain_fundamentals.questions.2.evaluation'].relevance, 'good');
+      assert.deepEqual(saved['practice.categories.domain_fundamentals.questions.2.evaluation'].evidence, ['I would test valid and invalid requests.']);
+      assert.match(saved['practice.categories.domain_fundamentals.questions.2.evaluation'].feedback, /well-structured/);
+    }
     return { matchedCount: 1 };
   });
   const foreign = res();
@@ -232,7 +239,7 @@ test('answer evaluation checks ownership, evaluates and persists answer plus sco
   assert.equal(response.body.evaluation.score, 8.5);
   assert.equal(response.body.questionIndex, 2);
   assert.equal(evaluate.mock.callCount(), 1);
-  assert.equal(update.mock.callCount(), 1);
+  assert.equal(update.mock.callCount(), 2);
 });
 
 
@@ -282,7 +289,8 @@ test('answer text is preserved when Ollama evaluation fails so the candidate can
   const update = t.mock.method(Resume, 'updateOne', async (filter, change) => {
     assert.equal(filter['practice.categories.domain_fundamentals.questions.0.question'], 'Explain API test case 0?');
     assert.equal(change.$set['practice.categories.domain_fundamentals.questions.0.answer'], 'I would test both success and error responses.');
-    assert.deepEqual(Object.keys(change.$set), ['practice.categories.domain_fundamentals.questions.0.answer']);
+    assert.equal(change.$set['practice.categories.domain_fundamentals.questions.0.answerRevision'], 1);
+    assert.equal(change.$set['practice.categories.domain_fundamentals.questions.0.evaluation'], null);
     return { matchedCount: 1 };
   });
   const response = res();

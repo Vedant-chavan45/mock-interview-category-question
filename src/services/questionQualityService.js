@@ -56,10 +56,24 @@ function incompatibleSkillComparison(question, slot, blueprint) {
   });
 }
 
+// Narrow deterministic check for a common underspecified algorithm question.
+// In-place merging into one contiguous array needs explicit destination storage;
+// merging across the two original arrays is a different, valid contract.
+function missingMergeStorageContract(question) {
+  const q = String(question || '');
+  const isMerge = /\b(?:merge|combine|merging|combining)\b/i.test(q) &&
+    /\bsorted\b/i.test(q) && /\barrays?\b/i.test(q) &&
+    /\b(?:in[ -]place|without (?:using )?(?:any )?extra (?:space|memory|array|storage)|O\s*\(\s*1\s*\)\s*(?:extra |auxiliary )?space)\b/i.test(q);
+  if (!isMerge) return false;
+  const explicitStorage = /\b(?:pre[ -]?allocated (?:storage|space|capacity|slots?|buffer|array)|capacity (?:of |for |is )?(?:m\s*\+\s*n|at least|enough|sufficient)|(?:empty|unused|spare|free|buffer|trailing) (?:zeros?|slots?|positions?|space|capacity)|(?:n|m|\d+) extra (?:slots?|positions?)|(?:enough|sufficient) (?:space|room|capacity|storage)|across (?:the )?(?:two|both) (?:original )?arrays|(?:both|two) arrays (?:remain|stay) (?:separate|sorted)|(?:first|destination) array (?:has|of|with) (?:a |the )?(?:length|size) (?:of )?m\s*\+\s*n)\b/i.test(q);
+  return !explicitStorage;
+}
+
 function validateTechnicalQuestion(question, slot, blueprint, resumeContext) {
   const clean = typeof question === 'string' ? question.trim() : '';
   const wordCount = (clean.match(/[\p{L}\p{N}+#.]+/gu) || []).length;
   if (!clean.endsWith('?') || (clean.match(/\?/g) || []).length !== 1 || wordCount < 9) return 'incomplete-or-vague';
+  if (missingMergeStorageContract(clean)) return 'missing-storage-contract';
   if (QUESTION_FILLER.test(clean)) return 'generic-template-framing';
   if (incompatibleSkillComparison(clean, slot, blueprint)) return 'incomparable-skill-types';
   if (slot?.primaryRequiredSkill && PAST_USE.test(clean)) {
@@ -151,7 +165,7 @@ function validateQualityReview(payload, slots) {
   return { reviews, rejected };
 }
 
-module.exports = {
+module.exports = { missingMergeStorageContract,
   validateTechnicalQuestion,
   qualityReviewSchema,
   buildQualityReviewPrompt,

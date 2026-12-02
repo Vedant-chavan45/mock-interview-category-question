@@ -128,3 +128,26 @@ test('quality issue collector reports independent bad slots in one pass', () => 
   });
   assert.deepEqual(issues.filter((issue) => issue.code === 'unverifiable-topic-label').map((issue) => issue.questionIndex), [2, 4]);
 });
+
+test('underspecified in-place sorted-array question is repaired without changing the other five slots', async t => {
+  setEnv(t);
+  const original = acceptedItems.map(item => ({ ...item }));
+  original[0] = { topic: 'sorted integer arrays', question: 'Given two sorted integer arrays of lengths m and n, how would you combine them into a single sorted array in place, and what are the time and space complexities of your approach?' };
+  const fixed = { topic: 'sorted arrays', question: 'Given two sorted arrays, the first with m valid elements and n spare slots, how would you merge them in place and analyse complexity?' };
+  const ctx = contextBuilder.build(parsedResume, analysis, { interviewType, targetRole, requiredSkillset: ['Problem Solving', 'Express', 'MongoDB', 'JavaScript', 'HTTP caching', 'Database Transactions'] });
+  let calls = 0;
+  transport.post = async (_url, body) => {
+    if (++calls === 1) return groqReply(original);
+    assert.equal(calls, 2);
+    assert.match(body.messages[0].content, /missing-storage-contract/);
+    assert.match(body.messages[0].content, /destination capacity/);
+    assert.equal(body.response_format.json_schema.schema.properties.items.minItems, 1);
+    return groqReply([fixed]);
+  };
+  const result = await generator.generateCategoryQuestions(ctx, 'technical_concepts', { force: true });
+  assert.equal(result.status, 'ready');
+  assert.equal(result.metrics.repairCount, 1);
+  assert.equal(calls, 2);
+  assert.equal(result.questions[0].question, fixed.question);
+  assert.deepEqual(result.questions.slice(1).map(item => item.question), original.slice(1).map(item => item.question));
+});

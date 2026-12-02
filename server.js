@@ -17,6 +17,7 @@ const express = require('express');
 const cors = require('cors');
 const resumeRoutes = require('./src/routes/resumeRoutes');
 const authRoutes = require('./src/routes/authRoutes');
+const speechRoutes = require('./src/routes/speechRoutes');
 const { requireAuth } = require('./src/middleware/authMiddleware');
 
 const { connectDatabase, getDatabaseState } = require('./src/config/database');
@@ -61,6 +62,7 @@ app.use('/api/auth', authRoutes);
 // Resume routes sit behind a login (matches the team's JWT + bcrypt stack
 // on the HLD slide) — see src/middleware/authMiddleware.js.
 app.use('/api/resume', requireAuth, resumeRoutes);
+app.use('/api/speech', requireAuth, speechRoutes);
 
 // Public welcome page; /index.html remains the authenticated application.
 app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'welcome.html')));

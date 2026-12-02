@@ -1,0 +1,20 @@
+/* Voice answer input: follows existing dark/light theme tokens. */
+.ri-studio .ri-voice-input{display:flex;flex-direction:column;gap:7px;margin-top:12px;padding:12px 14px;background:var(--ri-surface);border:1px solid var(--ri-stroke);border-radius:11px}
+.ri-studio .voice-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ri-studio .voice-record-button,.ri-studio .voice-secondary-button,.ri-studio .voice-language{font:inherit;font-size:12px;font-weight:650;line-height:1.25;min-height:37px;border-radius:8px;padding:9px 12px;border:1px solid var(--ri-stroke);color:var(--ri-text);background:var(--ri-panel-2)}
+.ri-studio .voice-record-button{background:var(--ri-soft);color:var(--ri-accent);border-color:var(--ri-accent);cursor:pointer}
+.ri-studio .voice-secondary-button{cursor:pointer}
+.ri-studio .voice-discard{color:var(--ri-muted)}
+.ri-studio .voice-language{margin-left:auto;max-width:180px;cursor:pointer}
+.ri-studio .ri-voice-input button:hover:not(:disabled){filter:brightness(1.13)}
+.ri-studio .ri-voice-input button:focus-visible,.ri-studio .voice-language:focus-visible{outline:2px solid var(--ri-accent);outline-offset:2px}
+.ri-studio .ri-voice-input button:disabled{opacity:.56;cursor:not-allowed}
+.ri-studio .voice-status{display:block;font-size:12px;line-height:1.5;color:var(--ri-muted)}
+.ri-studio .voice-status.is-error{color:#e88383}
+.ri-studio .voice-status.is-success{color:var(--ri-success)}
+.ri-studio .voice-privacy{font-size:11px;line-height:1.5;color:var(--ri-muted);margin:0}
+.ri-studio .ri-voice-input.is-recording{border-color:#e56e72}
+.ri-studio .ri-voice-input.is-recording .voice-record-button{background:#9c333d;color:#fff;border-color:#e56e72}
+.ri-studio .ri-voice-input.is-processing .voice-record-button{opacity:.6}
+@media(max-width:680px){.ri-studio .ri-voice-input{padding:11px}.ri-studio .voice-language{margin-left:0;flex:1;min-width:150px}.ri-studio .voice-record-button{flex:1}}
+@media(prefers-reduced-motion:no-preference){.ri-studio .ri-voice-input.is-recording .voice-status::before{content:'● ';color:#e56e72;animation:ri-pulse 1.3s ease-in-out infinite}@keyframes ri-pulse{50%{opacity:.25}}}

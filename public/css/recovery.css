@@ -1,0 +1,44 @@
+/* Session recovery / draft state; theme-adaptive and scoped to the studio. */
+.ri-studio .recent-sessions {
+  margin: 0 0 1.25rem;
+  padding: 1.1rem 1.25rem;
+  border: 1px solid var(--ri-stroke, #364a63);
+  border-radius: 14px;
+  background: var(--ri-surface, #1b2636);
+}
+.ri-studio .recent-sessions h2 { margin: .15rem 0 .35rem; font-size: 1.15rem; }
+.ri-studio .recent-sessions .helper { margin: 0; }
+.ri-studio .recent-sessions-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: .7rem;
+  list-style: none;
+  margin: .95rem 0 0;
+  padding: 0;
+}
+.ri-studio .recent-session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-width: 0;
+  padding: .8rem;
+  border: 1px solid var(--ri-stroke, #364a63);
+  border-radius: 10px;
+  background: var(--ri-panel-2, #172231);
+}
+.ri-studio .recent-session-info { display: grid; min-width: 0; gap: .2rem; }
+.ri-studio .recent-session-role { font-size: .9rem; overflow-wrap: anywhere; }
+.ri-studio .recent-session-file, .ri-studio .recent-session-date { color: var(--ri-muted, #9aacc4); font-size: .78rem; overflow-wrap: anywhere; }
+.ri-studio .recent-session-open { flex-shrink: 0; }
+.ri-studio #sessionStatus:empty { display: none; }
+.ri-studio .answer-save-status { margin: .45rem 0 .1rem; font-size: .8rem; color: var(--ri-muted, #9aacc4); }
+.ri-studio .answer-save-status[data-save-state="saved"] { color: var(--ri-success, #88d7b7); }
+.ri-studio .answer-save-status[data-save-state="error"] { color: var(--ri-text, #e9f0fa); }
+.ri-studio .answer-save-retry { margin: .25rem 0 .35rem; }
+.ri-studio .brand-mark { display: grid; place-items: center; padding: 0; line-height: 1; }
+.ri-studio .brand-mark svg { width: 26px; height: 26px; display: block; flex-shrink: 0; }
+@media (max-width: 580px) {
+  .ri-studio .recent-session-row { flex-wrap: wrap; }
+  .ri-studio .recent-session-open { width: 100%; }
+}

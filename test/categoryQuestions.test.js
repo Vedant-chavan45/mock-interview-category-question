@@ -61,6 +61,29 @@ function technicalQuestionResponse(prompt) {
 }
 
 function technicalRequestPayload(prompt) {
+  if (prompt.startsWith('You are an expert technical interviewer for') &&
+      prompt.includes('TARGETS (one item each, same order): ')) {
+    const targets = parsePromptJson(prompt, 'TARGETS (one item each, same order): ', '\nPREVIOUS QUESTIONS');
+    const examples = {
+      'Node.js': [
+        ['How does the Node.js event loop schedule timer callbacks when Promise callbacks are queued?', 'Node.js event loop'],
+        ['How can a Node.js readable stream handle backpressure when its consumer is too slow?', 'readable stream handle backpressure'],
+        ['Why can a Node.js CPU intensive task block other requests, and how would you isolate it?', 'CPU intensive task'],
+      ],
+      MongoDB: [
+        ['How does a MongoDB compound index affect filtering by user and sorting by creation time?', 'MongoDB compound index'],
+        ['What happens when two MongoDB clients modify the same document, and how could you prevent lost updates?', 'prevent lost updates'],
+        ['How would you diagnose a slow MongoDB aggregation pipeline and verify that an index is used?', 'MongoDB aggregation pipeline'],
+      ],
+    };
+    const seen = new Map();
+    return { items: targets.map(({skill}) => {
+      const ordinal = seen.get(skill) || 0;
+      seen.set(skill, ordinal + 1);
+      const [question, topic] = (examples[skill] || examples['Node.js'])[ordinal % 3];
+      return {question, topic};
+    }) };
+  }
   if (prompt.startsWith('You are the technical assessment planner')) {
     const skills = parsePromptJson(prompt, 'TARGETS IN REQUIRED ORDER: ', '\nPRIOR COVERAGE');
     return technicalPlanFor(skills);
@@ -786,48 +809,34 @@ test('missing project, experience, or skill evidence is reported without calling
   assert.equal(post.mock.callCount(), 0);
 });
 
-test('category model requests six concise question strings and application code assigns slots and evidence metadata', async (t) => {
+test('compact technical category requests six topic-grounded items with server-controlled slot metadata', async (t) => {
   const calls = [];
   const request = t.mock.method(axios, 'post', async (_url, body) => {
     calls.push(body.prompt);
-    if (body.prompt.startsWith('You are the technical assessment planner')) {
-      assert.equal(body.format.properties.skillPlans.minItems, 2);
-      return { status: 200, data: { response: JSON.stringify(technicalRequestPayload(body.prompt)) } };
-    }
-    if (body.prompt.startsWith('Role ') && body.prompt.includes('QUESTION OBJECTIVES IN ORDER (dynamic assessment blueprint):')) {
-      assert.equal(body.format.properties.questions.minItems, 6);
-      assert.equal(body.format.properties.questions.maxItems, 6);
-      assert.equal(body.format.properties.questions.items.type, 'string');
-      assert.equal(body.format.properties.questions.items.maxLength, 240);
-      assert.match(body.prompt, /Return only \{"questions":\[/);
-      return { status: 200, data: { response: JSON.stringify(technicalRequestPayload(body.prompt)) } };
-    }
-    assert.ok(body.prompt.startsWith('Independently review these six'));
+    assert.ok(body.prompt.startsWith('You are an expert technical interviewer for'));
+    assert.ok(body.prompt.includes('TARGETS (one item each, same order): '));
+    assert.equal(body.format.properties.items.minItems, 6);
+    assert.equal(body.format.properties.items.maxItems, 6);
+    assert.equal(body.format.properties.items.items.properties.question.type, 'string');
+    assert.equal(body.format.properties.items.items.properties.topic.type, 'string');
     return { status: 200, data: { response: JSON.stringify(technicalRequestPayload(body.prompt)) } };
   });
   const result = await generateCategoryQuestions(context, 'technical_concepts', { force: true });
-  assert.equal(request.mock.callCount(), 3);
-  assert.equal(calls.length, 3);
+  assert.equal(request.mock.callCount(), 1);
+  assert.equal(calls.length, 1);
   assert.equal(result.source, 'ollama-llama3.2');
   assert.equal(result.status, 'ready');
-  assert.ok(result.questions.every((item, index) => item.slotId === buildCategoryBlueprint(context, 'technical_concepts', plan).slots[index].slotId));
-  assert.ok(result.questions.every((item) => item.type === 'technical' && item.categoryId === 'technical_concepts'));
+  assert.equal(result.questions.length, 6);
+  assert.ok(result.questions.every((item) => item.slotId && item.type === 'technical' && item.categoryId === 'technical_concepts'));
   assert.ok(result.questions.every((item) => item.evidenceIds.length === 1));
   assert.ok(result.questions.every((item) => item.subtopic && item.assessmentObjective && item.primaryResumeSkill));
 });
 
-test('each category accepts one valid mocked Ollama response and attributes AI only after validation', async (t) => {
+test('each category accepts a valid provider response with independent category provenance', async (t) => {
   const calls = [];
   t.mock.method(axios, 'post', async (_url, body) => {
-    if (body.prompt.startsWith('You are the technical assessment planner')) {
-      calls.push('technical_concepts');
-      return { status: 200, data: { response: JSON.stringify(technicalRequestPayload(body.prompt)) } };
-    }
-    if (body.prompt.startsWith('Role ') && body.prompt.includes('QUESTION OBJECTIVES IN ORDER (dynamic assessment blueprint):')) {
-      calls.push('technical_concepts');
-      return { status: 200, data: { response: JSON.stringify(technicalRequestPayload(body.prompt)) } };
-    }
-    if (body.prompt.startsWith('Independently review these six')) {
+    if (body.prompt.startsWith('You are an expert technical interviewer for') &&
+        body.prompt.includes('TARGETS (one item each, same order): ')) {
       calls.push('technical_concepts');
       return { status: 200, data: { response: JSON.stringify(technicalRequestPayload(body.prompt)) } };
     }
@@ -838,7 +847,7 @@ test('each category accepts one valid mocked Ollama response and attributes AI o
   });
   const results = [];
   for (const categoryId of categoryIds) results.push(await generateCategoryQuestions(context, categoryId, { force: true }));
-  assert.deepEqual(calls, categoryIds.flatMap((id) => id === 'technical_concepts' ? [id, id, id] : [id]));
+  assert.deepEqual(calls, categoryIds);
   assert.ok(results.every((result) => result.source === 'ollama-llama3.2' && result.questions.length === 6));
   for (const [index, categoryId] of categoryIds.entries()) {
     assert.equal(results[index].category, categoryId);

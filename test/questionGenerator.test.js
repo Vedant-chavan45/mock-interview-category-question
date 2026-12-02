@@ -122,7 +122,7 @@ test('public generation sends a compact schema and assigns question types by slo
     assert.equal(body.format.properties.questions.maxItems, 6);
     assert.equal(body.format.properties.questions.items.type, 'string');
     assert.equal(body.format.properties.questions.items.properties, undefined);
-    assert.deepEqual(body.options, { num_predict: 512, num_ctx: 4096, temperature: 0.2 });
+    assert.deepEqual(body.options, { num_predict: 512, num_ctx: 8192, temperature: 0.2 });
     assert.equal(body.keep_alive, '10m');
     assert.ok(Number.isInteger(config.timeout));
     assert.ok(config.timeout <= 90000);

@@ -26,11 +26,15 @@ const router = express.Router();
 
 router.post('/validate', upload.single('resume'), resumeController.validateResumeUpload);
 router.post('/upload', upload.single('resume'), resumeController.uploadResume);
+router.get('/', resumeController.listSessions);
 router.get('/:id', resumeController.getResume);
+router.delete('/:id', resumeController.deleteSession);
+router.get('/:id/session', resumeController.getSession);
 router.get('/:id/context', resumeController.getContext);
 router.get('/:id/practice', resumeController.getPractice);
 router.get('/:id/questions', resumeController.getQuestions);
 router.post('/:id/questions/:category', resumeController.generateCategoryQuestions);
+router.put('/:id/questions/:category/:questionIndex/answer', resumeController.saveAnswerDraft);
 router.post('/:id/questions/:category/:questionIndex/evaluate', resumeController.evaluateAnswer);
 
 module.exports = router;

@@ -88,20 +88,43 @@ function normalizeForComparison(value) {
 }
 
 function cleanEvidence(value, answer) {
-  if (!Array.isArray(value) || value.length > 4) {
-    throw Object.assign(new Error('Ollama returned invalid evidence.'), { code: 'EVALUATION_INVALID_RESPONSE' });
+  if (!Array.isArray(value) || value.length > 4 || value.some(item => typeof item !== 'string' || !item.trim() || item.length > 180)) {
+    throw Object.assign(new Error('AI returned invalid evidence.'), { code: 'EVALUATION_INVALID_RESPONSE' });
   }
   const normalizedAnswer = normalizeForComparison(answer);
-  return value
-    .filter((item) => typeof item === 'string')
-    .map((item) => item.trim())
-    .filter((item) => item.length >= 1 && item.length <= 180)
-    // Require the model to cite words that actually appear in the submitted answer.
-    .filter((item) => {
-      const quote = normalizeForComparison(item);
-      return quote.length > 0 && normalizedAnswer.includes(quote);
-    })
-    .slice(0, 4);
+  return value.map(item => item.trim()).filter(item => {
+    const quote = normalizeForComparison(item);
+    return quote && normalizedAnswer.includes(quote);
+  }).slice(0, 4);
+}
+
+const EVIDENCE_STOPWORDS = new Set('i me my our we you your a an and or of in on for with to from as is are was were would will should could the this that it be by at have has do did use using if then when about which what how why can into through and also'.split(' '));
+function evidenceTerms(value) {
+  return new Set(normalizeForComparison(value).split(' ').filter(term => term.length > 2 && !EVIDENCE_STOPWORDS.has(term)));
+}
+
+// When a model paraphrases a quote, recover an ACTUAL excerpt from the answer
+// only when multiple distinctive words overlap. Never manufacture model quotes.
+function recoverVerbatimEvidence(evidence, answer) {
+  if (!Array.isArray(evidence) || evidence.length === 0) return [];
+  const spans = String(answer).split(/(?<=[.!?;\n])\s+|\n+/).flatMap(span =>
+    span.length <= 180 ? [span.trim()] : (span.match(/.{1,175}(?:\s|$)/g) || []).map(x => x.trim()))
+    .filter(Boolean);
+  let best = null;
+  let bestScore = 0;
+  for (const raw of evidence) {
+    const desired = evidenceTerms(raw);
+    if (desired.size < 2) continue;
+    for (const span of spans) {
+      const present = evidenceTerms(span);
+      const overlap = [...desired].filter(term => present.has(term)).length;
+      if (overlap >= 2 && overlap / desired.size >= 0.45 && overlap > bestScore) {
+        best = span;
+        bestScore = overlap;
+      }
+    }
+  }
+  return best ? [best.slice(0, 180)] : [];
 }
 
 function buildZeroCreditEvaluation(model, reason = 'irrelevant') {
@@ -149,11 +172,17 @@ function validateEvaluation(value, answer = '') {
     throw Object.assign(new Error('Ollama returned missing or invalid feedback.'), { code: 'EVALUATION_INVALID_RESPONSE' });
   }
 
-  const evidence = cleanEvidence(value.evidence, answer);
-  let relevance = value.relevance;
-  // Without a verifiable quote from the candidate's answer, the model has not
-  // demonstrated what it is giving credit for. Downgrade instead of inventing evidence.
-  if (relevance !== 'none' && evidence.length === 0) relevance = 'none';
+  const relevance = value.relevance;
+  const exactEvidence = cleanEvidence(value.evidence, answer);
+  const evidence = exactEvidence.length ? exactEvidence : recoverVerbatimEvidence(value.evidence, answer);
+  // Evidence formatting is not a measure of answer quality. In particular,
+  // NEVER turn a positive relevance judgement into an incorrect zero because
+  // the provider paraphrased or omitted its supporting quote. Fail for retry.
+  if (relevance !== 'none' && evidence.length === 0) {
+    throw Object.assign(new Error('AI evaluation lacked verifiable answer evidence.'), {
+      code: 'EVALUATION_INVALID_EVIDENCE',
+    });
+  }
 
   const strengths = relevance === 'none'
     ? []
@@ -313,6 +342,7 @@ module.exports = {
   containsScoreRequest,
   isOnlyScoreRequest,
   normalizeForComparison,
+  recoverVerbatimEvidence,
   parseJson,
   validateEvaluation,
   evaluateAnswer,

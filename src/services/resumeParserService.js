@@ -69,11 +69,26 @@ const SECTION_ALIASES = {
     'education',
   ],
 
+  OTHER: [
+    'achievements', 'awards', 'honors & awards', 'honours & awards',
+    'interests', 'hobbies', 'references', 'publications',
+    'activities', 'extracurricular activities', 'volunteering', 'declaration',
+  ],
+
   CERTIFICATIONS: [
     'certifications',
     'certificates',
     'licenses & certifications',
     'certification',
+    'certifications & achievements',
+    'certifications and achievements',
+    'certificates & achievements',
+    'certificates and achievements',
+    'certifications & awards',
+    'certifications and awards',
+    'awards & certifications',
+    'achievements & certifications',
+    'achievements and certifications',
   ],
 };
 
@@ -86,7 +101,26 @@ const YEAR_RE = /\b(19|20)\d{2}\b/g;
 // (e.g. "Real-Time Chat Application") are never mistaken for a separator.
 const TITLE_SEPARATOR_RE = /\s[-–—]\s|:|\|/;
 const DATE_RANGE_RE =
-  /((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s*\d{4}|\d{1,2}\/\d{4}|\d{4})\s*(?:-|–|to)\s*((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s*\d{4}|\d{1,2}\/\d{4}|\d{4}|Present|Current)/i;
+  /((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s*\d{4}|\d{1,2}\/\d{4}|\d{4})\s*(?:-|–|—|to)\s*((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s*\d{4}|\d{1,2}\/\d{4}|\d{4}|Present|Current)/i;
+// PDF renderers sometimes concatenate date columns with the preceding text.
+// Recognize same-year abbreviated ranges (Jun - Jul 2026) and single dates,
+// but only strip them as heading metadata, not from descriptions/credentials.
+const MONTH = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?';
+const SHORT_DATE_RANGE_RE = new RegExp(`(${MONTH})\\s*(?:-|–|—|to)\\s*(${MONTH}\\s*\\d{4})$`, 'i');
+const SINGLE_MONTH_DATE_RE = new RegExp(`${MONTH}\\s*\\d{4}$`, 'i');
+function splitHeadingDate(value) {
+  const line = String(value || '').trim();
+  const full = line.match(DATE_RANGE_RE);
+  const match = full && !line.slice(full.index + full[0].length).trim() ? full : line.match(SHORT_DATE_RANGE_RE);
+  if (match) {
+    const duration = `${match[1]} - ${match[2]}`;
+    return { text: line.slice(0, match.index).replace(/\s*[|,]\s*$/, '').trim(), duration };
+  }
+  const single = line.match(SINGLE_MONTH_DATE_RE);
+  if (single) return { text: line.slice(0, single.index).replace(/\s*[|,]\s*$/, '').trim(), duration: single[0] };
+  return { text: line, duration: '' };
+}
+
 // Recognises a degree/qualification name so an education entry's two header
 // lines can be told apart by CONTENT ("which one names the degree") rather
 // than by position — different resume templates put institution-then-degree
@@ -110,12 +144,12 @@ function findSectionBoundaries(text) {
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    const lineLower = line.toLowerCase().replace(/[:：]\s*$/, '').trim();
+    const lineLower = line.toLowerCase().replace(/[:：]\s*$/, '').replace(/\s+/g, ' ').trim();
 
     if (line.length > 0 && line.length <= 45) {
       for (const [section, aliases] of Object.entries(SECTION_ALIASES)) {
         if (aliases.some((alias) => lineLower === alias || lineLower === alias.toUpperCase().toLowerCase())) {
-          boundaries.push({ section, line, index: offset });
+          boundaries.push({ section, line, index: offset, end: offset + rawLine.length });
           break;
         }
       }
@@ -140,7 +174,7 @@ function sliceSections(text, boundaries) {
   for (let i = 0; i < boundaries.length; i += 1) {
     const current = boundaries[i];
     const next = boundaries[i + 1];
-    const start = current.index + current.line.length;
+    const start = current.end;
     const end = next ? next.index : text.length;
     const body = text.slice(start, end).trim();
 
@@ -308,7 +342,8 @@ function getEntryBlocks(sectionText, noBulletCap, isHeading) {
     sectionText.split('\n').map((l) => l.trim()).filter((l) => l.length > 0)
   );
   const hasBullets = lines.some(isBulletLine);
-  const cap = hasBullets ? Infinity : noBulletCap;
+  const explicitHeadings = typeof isHeading === 'function' && lines.some((line, index) => isHeading(line, lines[index + 1]));
+  const cap = hasBullets || explicitHeadings ? Infinity : noBulletCap;
   return splitStructuredEntries(lines, cap, isHeading);
 }
 
@@ -353,6 +388,8 @@ function isProjectHeading(line, nextLine = '') {
   const pipe = line.indexOf('|');
   if (pipe > 0 && pipe < 101 && /^[A-Z0-9]/.test(line) && !/[.!?]$/.test(line.slice(0, pipe).trim())) return true;
   if (TECH_LINE_RE.test(nextLine) && /^[A-Z0-9]/.test(line)) return true;
+  const dated = splitHeadingDate(line);
+  if (dated.duration && dated.text && dated.text.length < 120 && /\s[-–—]\s/.test(dated.text) && !/[.!?]$/.test(dated.text)) return true;
   // Short title-case headings without a stack, followed by a bullet, are also common.
   const titleWords = line.split(/\s+/);
   return isBulletLine(nextLine) && titleWords.length >= 2 && titleWords.length <= 10 &&
@@ -373,11 +410,11 @@ function extractProjects(sectionText) {
     // butted right up against the tech list with no space in between
     // (a PDF text-extraction artifact, e.g. "...Power BI, SQLJan 2026 –
     // May 2026") — pull it out before splitting the rest of the line.
-    const dateMatch = titleLine.match(DATE_RANGE_RE);
-    const duration = dateMatch ? `${dateMatch[1]} - ${dateMatch[2]}` : '';
-    const titleLineWithoutDate = dateMatch
-      ? titleLine.replace(dateMatch[0], '').trim()
-      : titleLine;
+    const header = splitHeadingDate(titleLine);
+    const metadataLine = lines[1] && splitHeadingDate(lines[1]);
+    const separateDate = metadataLine && !metadataLine.text && metadataLine.duration;
+    const duration = header.duration || separateDate || '';
+    const titleLineWithoutDate = header.text;
 
     // Title is usually before a dash/colon/pipe, or the whole first line.
     // Whatever follows the separator (if anything) is often an inline tech
@@ -389,7 +426,7 @@ function extractProjects(sectionText) {
       ? headerParts[1].split(/,|•/).map((t) => t.trim()).filter(Boolean)
       : [];
 
-    const bodyLines = lines.slice(1);
+    const bodyLines = lines.slice(separateDate ? 2 : 1);
     const description = bodyLines
       .filter((l) => !TECH_LINE_RE.test(l))
       .map((l) => l.replace(/^[-*•\s]+/, '').trim())
@@ -398,7 +435,7 @@ function extractProjects(sectionText) {
 
     const techLine = lines.find((l) => TECH_LINE_RE.test(l));
     const technologies = techLine
-      ? techLine.replace(TECH_LINE_RE, '').split(/,|\||•/).map((t) => t.trim()).filter(Boolean)
+      ? splitHeadingDate(techLine.replace(TECH_LINE_RE, '')).text.split(/,|\||•/).map((t) => t.trim()).filter(Boolean)
       : inlineTechList;
 
     return { title, description, technologies, duration };
@@ -416,66 +453,75 @@ function cleanOrganisation(value) {
     .trim();
 }
 
+// Strong title/date boundaries, not arbitrary two-line groups. In some PDFs
+// bullet glyphs disappear, so responsibility sentences must stay with their job.
+function isExperienceHeading(line, nextLine = '') {
+  if (!line || isBulletLine(line) || /[.!?]$/.test(line) || line.length > 160) return false;
+  const { text, duration } = splitHeadingDate(line);
+  if (!text) return false;
+  const head = text.split(/\s[-–—]\s|,|\|/)[0].trim();
+  const role = /\b(?:intern(?:ship)?|engineer|developer|analyst|assistant|associate|consultant|manager|designer|researcher|trainee|specialist|administrator|volunteer|freelancer|lead|coordinator|technician|officer)\b/i;
+  const titleWords = head.split(/\s+/);
+  const titleLike = titleWords.length <= 10 && titleWords.every(word => /^(?:[A-Z0-9]|[-–—])/.test(word) || /^(of|and|for|the|with|in|a)$/i.test(word));
+  return titleLike && role.test(head) && (duration || /\||\s[-–—]\s|,/.test(text) || isBulletLine(nextLine) || Boolean(nextLine));
+}
+
 function extractExperience(sectionText) {
-  const entries = getEntryBlocks(sectionText, 2);
+  const entries = getEntryBlocks(sectionText, Infinity, isExperienceHeading);
 
   return entries.map((entry) => {
     const lines = entry.split('\n').map((l) => l.trim()).filter(Boolean);
-    const headerLine = lines[0] || '';
+    const heading = splitHeadingDate(lines[0]);
+    let duration = heading.duration;
+    const headerParts = heading.text.split(/\s[-–—]\s|,|\|/).map((p) => p.trim()).filter(Boolean);
+    const role = headerParts[0] || '';
+    let organisation = headerParts[1] || '';
+    let bodyStartIndex = 1;
 
-    const dateMatch = entry.match(DATE_RANGE_RE);
-    const duration = dateMatch ? `${dateMatch[1]} - ${dateMatch[2]}` : '';
-
-    // The date can be on the header line itself, sometimes with no space
-    // before it (e.g. "...InternJan 2024 – Jun 2024") — strip it out
-    // before splitting the line into role/organisation.
-    const headerWithoutDate = dateMatch && headerLine.includes(dateMatch[0])
-      ? headerLine.replace(dateMatch[0], '').trim()
-      : headerLine;
-
-    // Header line is commonly "Role — Organisation" or "Role, Organisation"
-    // on one line. If not, real resumes often put the role on its own line
-    // and the organisation on the next — use that if there is one.
-    const headerParts = headerWithoutDate.split(/\s[-–—]\s|,|\|/).map((p) => p.trim()).filter(Boolean);
-
-    let role;
-    let organisation;
-    let bodyStartIndex;
-
-    if (headerParts.length > 1) {
-      role = headerParts[0];
-      organisation = headerParts[1];
-      bodyStartIndex = 1;
-    } else {
-      role = headerWithoutDate;
-      const secondLine = lines[1] || '';
-      if (secondLine && !isBulletLine(secondLine) && !DATE_RANGE_RE.test(secondLine)) {
-        organisation = secondLine;
+    // The organisation can be a second line or an inline field. A date-only
+    // line belongs to this entry; do not turn it into a fake organisation.
+    if (!organisation && lines[1] && !isBulletLine(lines[1])) {
+      const second = splitHeadingDate(lines[1]);
+      if (second.duration) duration ||= second.duration;
+      // A responsibility sentence without bullets is not an employer name.
+      if (second.text && !/[.!?]$/.test(second.text) && !/^(?:built|developed|implemented|designed|created|worked|collaborated|managed|tested|improved|supported|contributed|assisted|maintained|wrote|led|used|responsible)\b/i.test(second.text)) {
+        organisation = second.text;
         bodyStartIndex = 2;
-      } else {
-        organisation = '';
-        bodyStartIndex = 1;
+      } else if (!second.text && second.duration) bodyStartIndex = 2;
+    }
+    organisation = cleanOrganisation(organisation);
+    const firstBullet = lines.findIndex(isBulletLine);
+    // Scan only heading metadata for dates, never dates inside a responsibility.
+    const metadataEnd = firstBullet >= 0 ? firstBullet : Math.min(lines.length, bodyStartIndex + 1);
+    for (let i = 1; i < metadataEnd; i++) {
+      const meta = splitHeadingDate(lines[i]);
+      if (!meta.text && meta.duration) {
+        duration ||= meta.duration;
+        if (i === bodyStartIndex) bodyStartIndex++;
       }
     }
-
-    organisation = cleanOrganisation(organisation);
-    // With bullets, all preceding lines are heading metadata (dates/location).
-    const firstBullet = lines.findIndex(isBulletLine);
     const responsibilities = lines
       .slice(firstBullet >= 0 ? firstBullet : bodyStartIndex)
-      .filter((l) => !DATE_RANGE_RE.test(l))
-      .map((l) => l.replace(/^[-*•\s]+/, '').trim())
+      .filter(l => { const meta = splitHeadingDate(l); return meta.text || !meta.duration; })
+      .map(l => l.replace(/^[-*•\s]+/, '').trim())
       .filter(Boolean);
-
-    return { role, organisation, duration, responsibilities };
+    return { role, organisation, duration: duration || '', responsibilities };
   }).filter((e) => e.role.length > 0);
 }
 
 // ---------------------------------------------------------------------------
 // extractEducation
 // ---------------------------------------------------------------------------
+const COURSEWORK_RE = /^(?:relevant\s+|selected\s+|key\s+)?(?:coursework|course work|courses|subjects)\s*:\s*/i;
+function extractCoursework(sectionText) {
+  return [...new Set(String(sectionText || '').split('\n')
+    .filter(line => COURSEWORK_RE.test(line.trim()))
+    .flatMap(line => line.trim().replace(COURSEWORK_RE, '').split(/,|;|\||•/))
+    .map(line => line.trim()).filter(Boolean))];
+}
 function extractEducation(sectionText) {
-  const entries = getEntryBlocks(sectionText, 2);
+  const entries = getEntryBlocks(String(sectionText || '').split('\n')
+    .filter(line => !COURSEWORK_RE.test(line.trim())).join('\n'), 2);
 
   return entries.map((entry) => {
     const rawLines = entry.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -489,7 +535,7 @@ function extractEducation(sectionText) {
     const cleanedLines = rawLines.map((line) => {
       const dateMatch = line.match(DATE_RANGE_RE);
       let cleaned = dateMatch ? line.replace(dateMatch[0], '').trim() : line;
-      cleaned = cleaned.replace(METRIC_SUFFIX_RE, '').replace(/[;,]\s*$/, '').trim();
+      cleaned = cleaned.replace(METRIC_SUFFIX_RE, '').replace(/[;,|]\s*$/, '').trim();
       return cleaned;
     });
 
@@ -544,7 +590,7 @@ function extractEducation(sectionText) {
 // Certifications are often a bullet-only final section. The generic entry
 // splitter intentionally drops leading bullets without a preceding title,
 // which is correct for project descriptions but loses *all* certificates.
-function extractCertifications(sectionText) {
+function extractCertifications(sectionText, { mixed = false } = {}) {
   if (!sectionText) return [];
   const lines = mergeBareBulletMarkers(sectionText.split('\n').map(line => line.trim()).filter(Boolean));
   const hasBullets = lines.some(isBulletLine);
@@ -572,8 +618,17 @@ function extractCertifications(sectionText) {
     }
   }
   push();
+  // Mixed headings may include coding milestones or competition participation.
+  // Preserve only entries with a recognizable credential signal; do not treat
+  // accomplishments as certifications or absorb them into project evidence.
+  const credential = /\b(?:certifi(?:cate|cation|ed)s?|credentials?|licenses?|licences?|nptel|hackerrank|coursera|udemy|edx|aws|azure|google cloud|cisco|comptia|oracle|microsoft|accredited)\b/i;
+  const achievement = /^(?:solved|participated|won|secured|ranked|achieved|completed\s+\d+)\b/i;
+  const candidates = entries.flatMap(item => {
+    const parts = item.split(/\s*\|\s*/).filter(Boolean);
+    return parts.length > 1 && parts.every(part => credential.test(part)) ? parts : [item];
+  }).filter(item => !mixed || (credential.test(item) && !achievement.test(item)));
   const seen = new Set();
-  return entries.filter(item => {
+  return candidates.filter(item => {
     const key = item.toLowerCase().replace(/\s+/g, ' ');
     if (seen.has(key)) return false;
     seen.add(key);
@@ -614,7 +669,9 @@ function parse(text) {
   const projects = extractProjects(sections.PROJECTS);
   const experience = extractExperience(sections.EXPERIENCE);
   const education = extractEducation(sections.EDUCATION);
-  const certifications = extractCertifications(sections.CERTIFICATIONS);
+  const coursework = extractCoursework(sections.EDUCATION);
+  const certHeading = boundaries.find(b => b.section === 'CERTIFICATIONS');
+  const certifications = extractCertifications(sections.CERTIFICATIONS, { mixed: /achievements|awards/i.test(certHeading?.line || '') });
   const contact = extractContactInfo(headerBlock, text);
 
   const sectionsFound = boundaries.map((b) => b.section);
@@ -630,9 +687,10 @@ function parse(text) {
     projects,
     experience,
     education,
+    ...(coursework.length ? { coursework } : {}),
     certifications,
     meta: {
-      sectionsDetected: [...new Set(sectionsFound)],
+      sectionsDetected: [...new Set(sectionsFound.filter(section => section !== 'OTHER'))],
       warnings,
       rawTextLength: text.length,
     },

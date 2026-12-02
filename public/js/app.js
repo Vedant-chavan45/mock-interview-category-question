@@ -6,11 +6,24 @@
     uploadBusy: false, categoryBusy: '', categoryWorkflowEntered: false, selectedCategory: '',
     categoryQuestions: Object.create(null), questionPositions: Object.create(null), categoryErrors: Object.create(null), categoryInsufficient: Object.create(null),
     answerDrafts: Object.create(null), answerBusy: Object.create(null), answerErrors: Object.create(null),
+    sessionsLoading: false, restoringSession: false, deletingSessionId: '', recentSessions: [], sessionsExpanded: false,
     practiceLoading: false, practiceLoadError: '', practiceLoadedFor: '',
     requiredSkillset: [], fileVerified: false, fileChecking: false, fileValidationId: 0,
     uploadId: 0, questionId: 0, authId: 0 };
   let authRequest, uploadRequest, questionRequest, fileValidationRequest;
   const answerRequests = new Map();
+  // Load the optional dictation UI independently of the interview workflow.
+  let voiceRecorder = null;
+  const voiceReady = new Promise(resolve => {
+    const script = document.createElement('script');
+    script.src = '/js/voiceDictation.js';
+    script.onload = () => {
+      voiceRecorder = window.InterviewVoiceDictation?.create?.() || null;
+      resolve(voiceRecorder);
+    };
+    script.onerror = () => resolve(null);
+    document.head.append(script);
+  });
   const questionCategories = [
     { id: 'domain_fundamentals', label: 'Role & Domain Fundamentals', description: 'Explore core principles and trade-offs that shape the target role and its technical domain.' },
     { id: 'technical_concepts', label: 'Technical Skills & Concepts', description: 'Assess practical understanding of the required skills and technologies for the target role.' },
@@ -103,8 +116,10 @@
     state.fileValidationId++; fileValidationRequest?.abort();
     for (const request of answerRequests.values()) request.abort();
     answerRequests.clear();
+    voiceRecorder?.cancelAll();
   }
   function leave(message) {
+    draftManager.reset();
     state.leaving = true; state.authenticated = false; invalidateRequests();
     $('workspace').hidden = true; $('userGreeting').textContent = ''; $('themeToggle').hidden = true;
     try {
@@ -119,6 +134,62 @@
     if (res.status !== 401) return false;
     leave('Your sign-in expired. Clear browser data for this site and sign in again if storage is unavailable.');
     return true;
+  }
+
+  // Versioned server autosave: no answer text goes into localStorage.
+  const draftManager = window.InterviewAnswerDrafts.create({
+    delayMs: 750,
+    save: async ({ resumeId, categoryId, index, answer, question, revision }) => {
+      const response = await fetch(`/api/resume/${encodeURIComponent(resumeId)}/questions/${encodeURIComponent(categoryId)}/${index}/answer`, {
+        method: 'PUT', headers: { ...headers(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ answer, question, revision }),
+      });
+      if (unauthorized(response)) throw new Error('Your session expired. Sign in again.');
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(text(data.error) || 'Could not save answer. Retry saving.');
+      return data;
+    },
+    onStatus: (key, { status: saveState, error }) => {
+      const el = $(`draft-status-${key}`);
+      if (el) {
+        el.textContent = saveState === 'saved' ? 'Saved to your interview' :
+          saveState === 'saving' ? 'Saving answer…' :
+            saveState === 'pending' ? 'Unsaved changes' : `Not saved: ${error}`;
+        el.dataset.saveState = saveState;
+      }
+      const retry = $(`draft-retry-${key}`);
+      if (retry) retry.hidden = saveState !== 'error';
+    },
+    onPersisted: (key, data) => {
+      const colon = key.lastIndexOf(':');
+      const categoryId = key.slice(0, colon);
+      const index = Number(key.slice(colon + 1));
+      const question = state.categoryQuestions[categoryId]?.questions?.[index];
+      if (!question) return;
+      question.answer = data.answer;
+      question.answerRevision = data.revision;
+      question.evaluation = data.evaluation || null;
+    },
+  });
+
+  function flushVisibleDraft() {
+    if (!state.selectedCategory) return;
+    const index = state.questionPositions[state.selectedCategory] || 0;
+    void draftManager.flush(answerKey(state.selectedCategory, index));
+  }
+
+  // A page may be closed before the debounce timer fires. Keepalive sends are
+  // best-effort only; the explicit Saved indicator is authoritative.
+  function savePendingOnExit() {
+    for (const draft of draftManager.pending()) {
+      try {
+        void fetch(`/api/resume/${encodeURIComponent(draft.resumeId)}/questions/${encodeURIComponent(draft.categoryId)}/${draft.index}/answer`, {
+          method: 'PUT', headers: { ...headers(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ answer: draft.answer, question: draft.question, revision: draft.revision }),
+          keepalive: true,
+        });
+      } catch { /* Page is already unloading; next normal save gives reliable feedback. */ }
+    }
   }
   async function verifyAccess() {
     if (state.leaving) return;
@@ -141,6 +212,7 @@
       state.authenticated = true;
       $('accessPanel').hidden = true; $('workspace').hidden = false; $('themeToggle').hidden = false;
       syncControls();
+      void loadRecentSessions();
     } catch (err) {
       if (id !== state.authId || state.leaving || err.name === 'AbortError') return;
       $('accessStatus').textContent = 'We could not verify your sign-in. Check your connection and browser storage settings, then retry. You have not been signed out.';
@@ -148,7 +220,9 @@
     }
   }
   $('retryAccess').addEventListener('click', verifyAccess);
-  $('logoutBtn').addEventListener('click', () => leave());
+  $('logoutBtn').addEventListener('click', async () => {
+    if (await draftManager.flushAll() || window.confirm('Some answer changes could not be saved. Log out anyway?')) leave();
+  });
 
   function syncControls() {
     const targetRoleReady = Boolean($('targetRole')?.value.trim());
@@ -172,6 +246,8 @@
     renderCategoryInterface();
   }
   function setStep(index) {
+    if (index !== 2) flushVisibleDraft();
+    if (index !== 2) voiceRecorder?.stopOnNavigation();
     $('main').dataset.riStep = String(index + 1);
     ['stepResume', 'stepAnalysis', 'stepQuestions'].forEach((id, i) => {
       if (i === index) $(id).setAttribute('aria-current', 'step'); else $(id).removeAttribute('aria-current');
@@ -187,6 +263,8 @@
   }
   function selectCategory(categoryId, restoreFocus = false) {
     if (!questionCategories.some((category) => category.id === categoryId)) return;
+    if (state.selectedCategory && state.selectedCategory !== categoryId) flushVisibleDraft();
+    if (state.selectedCategory !== categoryId) voiceRecorder?.stopOnNavigation();
     state.selectedCategory = categoryId;
     renderCategoryInterface();
     if (restoreFocus) $(`select-category-${categoryId}`).focus();
@@ -222,10 +300,13 @@
 
   function renderQuestionPractice(item, question, index, categoryId) {
     const key = answerKey(categoryId, index);
+    draftManager.hydrate(key, { resumeId: state.current?.id, categoryId, index, question: question.question,
+      answer: question.answer, revision: question.answerRevision });
     const fieldId = `answer-${categoryId}-${index}`;
     const busy = Boolean(state.answerBusy[key] || answerRequests.has(key));
     const answer = Object.hasOwn(state.answerDrafts, key)
       ? state.answerDrafts[key] : text(question.answer);
+    const draftState = draftManager.state(key);
 
     item.append(node('span', `QUESTION ${String(index + 1).padStart(2, '0')}`, 'question-kicker'));
     const questionBody = node('p', question.question, 'question-body');
@@ -252,9 +333,43 @@
     textarea.setAttribute('aria-describedby', `${fieldId}-hint ${fieldId}-count`);
     textarea.addEventListener('input', () => {
       state.answerDrafts[key] = textarea.value;
+      draftManager.edit(key, textarea.value);
       count.textContent = `${textarea.value.length.toLocaleString()} / 8,000 characters`;
+      if (textarea.value !== text(question.answer)) {
+        answerPanel.querySelector('.answer-evaluation')?.remove();
+        button.textContent = 'Evaluate answer';
+        button.setAttribute('aria-label', 'Evaluate answer');
+      }
     });
+    textarea.addEventListener('blur', () => { void draftManager.flush(key); });
     answerPanel.append(textarea);
+    // The script may load after the first render; attach only to the currently
+    // displayed textarea, never a detached question or a stale upload.
+    void voiceReady.then(voice => {
+      if (!voice || !textarea.isConnected || state.leaving) return;
+      const initialResumeId = state.current?.id;
+      voice.attach({
+        key, textarea,
+        getAuthHeaders: headers,
+        onUnauthorized: unauthorized,
+        canStart: () => state.authenticated && !state.leaving && !state.uploadBusy && !state.answerBusy[key],
+        terms: state.current?.snapshot?.requiredSkillset || [],
+        onTranscript: transcript => {
+          if (state.leaving || initialResumeId !== state.current?.id ||
+              state.categoryQuestions[categoryId]?.questions?.[index]?.question !== question.question) return false;
+          const existing = Object.hasOwn(state.answerDrafts, key) ? state.answerDrafts[key] : text(question.answer);
+          const combined = [existing.trim(), transcript.trim()].filter(Boolean).join('\n\n');
+          if (combined.length > 8000) return false;
+          state.answerDrafts[key] = combined;
+          const currentField = $(fieldId);
+          if (currentField) {
+            currentField.value = combined;
+            currentField.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          return true;
+        },
+      });
+    });
 
     const hint = node('p', 'Your answer is evaluated individually. You can edit it and request a new evaluation later.', 'helper');
     hint.id = `${fieldId}-hint`;
@@ -271,14 +386,26 @@
     button.addEventListener('click', () => evaluateAnswer(categoryId, index));
     controls.append(count, button);
     answerPanel.append(hint, controls);
+    const saveInfo = node('p', '', 'answer-save-status');
+    saveInfo.id = `draft-status-${key}`;
+    saveInfo.setAttribute('role', 'status');
+    saveInfo.setAttribute('aria-live', 'polite');
+    saveInfo.dataset.saveState = draftState?.status || 'saved';
+    saveInfo.textContent = draftState?.status === 'error' ? `Not saved: ${draftState.error}` :
+      draftState?.status === 'pending' ? 'Unsaved changes' :
+        draftState?.status === 'saving' ? 'Saving answer…' : 'Saved to your interview';
+    const retry = node('button', 'Retry save', 'btn btn-quiet answer-save-retry');
+    retry.type = 'button'; retry.id = `draft-retry-${key}`; retry.hidden = draftState?.status !== 'error';
+    retry.addEventListener('click', () => { void draftManager.flush(key); });
+    answerPanel.append(saveInfo, retry);
 
     const errorText = state.answerErrors[key];
     const error = node('p', errorText || '', 'answer-error');
     error.hidden = !errorText;
     error.setAttribute('role', 'alert');
     answerPanel.append(error);
-    if (busy) answerPanel.append(node('p', 'Ollama is reviewing your answer against the question and interview criteria. This may take a little while.', 'answer-progress'));
-    renderEvaluation(answerPanel, question.evaluation);
+    if (busy) answerPanel.append(node('p', 'AI is reviewing your answer against the question and interview criteria. This may take a little while.', 'answer-progress'));
+    renderEvaluation(answerPanel, answer === text(question.answer) ? question.evaluation : null);
     item.append(answerPanel);
   }
 
@@ -291,8 +418,10 @@
   }
 
   function showQuestion(categoryId, index) {
+    flushVisibleDraft();
     const record = state.categoryQuestions[categoryId];
     if (!isAIResult(record) || !Number.isInteger(index) || index < 0 || index >= record.questions.length) return;
+    if (state.questionPositions[categoryId] !== index) voiceRecorder?.stopOnNavigation();
     state.questionPositions[categoryId] = index;
     renderCategoryInterface();
     // Explicit navigation moves focus with the displayed question. Merely
@@ -306,8 +435,8 @@
 
   function questionProgressState(categoryId, question, index) {
     const key = answerKey(categoryId, index);
-    if (question.evaluation && Number.isFinite(question.evaluation.score)) return 'evaluated';
     const value = Object.hasOwn(state.answerDrafts, key) ? state.answerDrafts[key] : question.answer;
+    if (value === text(question.answer) && question.evaluation && Number.isFinite(question.evaluation.score)) return 'evaluated';
     return text(value).trim() ? 'answered' : 'not answered';
   }
 
@@ -507,16 +636,8 @@
     }
     if (hasQuestions) {
       source($('categorySource'), record.source);
-      if (record.metrics) {
-        const m = record.metrics;
-        const details = [`Model: ${record.model}`, `request ${Math.round((m.totalDurationMs || m.requestMs || 0) / 1000)}s`];
-        if (Number.isFinite(m.modelLoadMs)) details.push(`load ${m.modelLoadMs}ms`);
-        if (Number.isFinite(m.promptEvalMs)) details.push(`prompt ${m.promptEvalMs}ms`);
-        if (Number.isFinite(m.outputGenerationMs)) details.push(`generation ${m.outputGenerationMs}ms`);
-        if (Number.isFinite(m.promptTokens) || Number.isFinite(m.outputTokens)) details.push(`${m.promptTokens ?? '?'} input / ${m.outputTokens ?? '?'} output tokens`);
-        if (m.repairCount) details.push(`repaired ${m.repairCount} slot`);
-        if (m.cacheHit) details.push('session cache');
-        $('categorySource').append(node('p', details.join(' · '), 'helper'));
+      if (text(record.model)) {
+        $('categorySource').append(node('p', `Model: ${record.model}`, 'helper'));
       }
       if (Number.isSafeInteger(record.generationNumber) && record.generationNumber > 0) {
         $('categorySource').append(node('p', `Question set ${record.generationNumber}`, 'helper'));
@@ -546,8 +667,19 @@
   }
   async function generateCategory(categoryId) {
     if (!state.current || state.categoryBusy || state.uploadBusy || !state.authenticated || state.leaving || categoryHasActiveAnswerEvaluations(categoryId)) return;
+    // A stale dictation result must never be inserted into a regenerated question.
+    if (voiceRecorder?.getBusy()) {
+      $('selectedCategoryError').textContent = 'Finish or discard the active voice recording/transcription before regenerating questions.';
+      $('selectedCategoryError').hidden = false;
+      return;
+    }
     const category = questionCategories.find((item) => item.id === categoryId);
     if (!category) return;
+    if (!await draftManager.flushAll(categoryId)) {
+      state.categoryErrors[categoryId] = 'An answer could not be saved. Retry the save before regenerating questions.';
+      renderCategoryInterface();
+      return;
+    }
     const existingQuestions = state.categoryQuestions[categoryId]?.questions || [];
     const hasSubmittedWork = existingQuestions.some((question) => text(question.answer).trim() || question.evaluation);
     if (hasSubmittedWork && !window.confirm('Generating a new question set will replace the answers and evaluations for this category. Continue?')) return;
@@ -578,6 +710,7 @@
       }
       state.categoryQuestions[categoryId] = { questions: data.questions, source: data.source, model: data.model,
         metrics: data.metrics, status: data.status, skillsCovered: data.skillsCovered, generationNumber: data.generationNumber };
+      draftManager.forgetCategory(categoryId);
       // A successfully regenerated set starts at question one. Failed
       // regeneration keeps both the existing set and its current position.
       state.questionPositions[categoryId] = 0;
@@ -599,6 +732,11 @@
     if (!state.current || !isAIResult(record) || !question || state.uploadBusy || !state.authenticated || state.leaving) return;
     const key = answerKey(categoryId, questionIndex);
     if (state.answerBusy[key] || answerRequests.has(key)) return;
+    if (voiceRecorder?.getActiveKey() === key) {
+      state.answerErrors[key] = 'Stop the recording and finish transcription before evaluating this answer.';
+      renderCategoryInterface();
+      return;
+    }
     const answer = Object.hasOwn(state.answerDrafts, key) ? state.answerDrafts[key] : text(question.answer);
     if (!answer.trim()) {
       state.answerErrors[key] = 'Enter your answer before requesting an evaluation.';
@@ -623,10 +761,13 @@
     const isCurrent = () => uploadId === state.uploadId && resumeId === state.current?.id && !state.leaving &&
       state.categoryQuestions[categoryId]?.questions?.[questionIndex]?.question === question.question;
     try {
+      if (!await draftManager.flush(key)) throw new Error('Your answer was not saved. Retry saving before evaluation.');
+      const synced = draftManager.state(key);
+      if (!synced || synced.value !== answer) throw new Error('The answer changed while preparing evaluation. Please try again.');
       const response = await fetch(`/api/resume/${encodeURIComponent(resumeId)}/questions/${encodeURIComponent(categoryId)}/${questionIndex}/evaluate`, {
         method: 'POST',
         headers: { ...headers(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ answer }),
+        body: JSON.stringify({ answer, revision: synced.revision, question: question.question }),
         signal: controller.signal,
       });
       if (!isCurrent()) return;
@@ -638,7 +779,9 @@
         throw new Error(typeof data.error === 'string' ? data.error : 'Unable to evaluate this answer. Please retry.');
       }
       question.answer = data.answer;
+      question.answerRevision = data.revision;
       question.evaluation = data.evaluation;
+      draftManager.acceptEvaluation(key, data);
       state.answerDrafts[key] = data.answer;
       delete state.answerErrors[key];
     } catch (error) {
@@ -692,6 +835,252 @@
     }
   }
 
+  function recentSessionIcon() {
+    // SVG paths are static; untrusted session data is inserted with textContent.
+    const icon = node('span', '', 'recent-session-icon');
+    icon.setAttribute('aria-hidden', 'true');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.7');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M6 3.5h8l4 4V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1ZM14 3.5V8h4M8.5 12h7M8.5 15.5h7');
+    svg.append(path); icon.append(svg);
+    return icon;
+  }
+
+  function recentSessionTrashIcon() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.7');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M4 7h16M9 7V4h6v3M6.5 7l.8 13h9.4l.8-13M10 11v5M14 11v5');
+    svg.append(path);
+    return svg;
+  }
+
+  let pendingDeleteSession = null;
+  function openSessionDeletion(session) {
+    if (!state.authenticated || state.leaving || state.uploadBusy || state.restoringSession || state.deletingSessionId) return;
+    pendingDeleteSession = session;
+    $('deleteSessionRole').textContent = text(session.targetRole) || 'Interview session';
+    $('deleteSessionFile').textContent = text(session.fileName) || 'Resume';
+    const progress = session.progress;
+    $('deleteSessionProgress').textContent = progress && Number.isInteger(progress.answeredQuestions)
+      ? `${progress.answeredQuestions} of ${Number.isInteger(progress.totalQuestions) ? progress.totalQuestions : 36} questions answered`
+      : 'No saved answers';
+    $('deleteSessionUpdated').textContent = session.updatedAt && !Number.isNaN(Date.parse(session.updatedAt))
+      ? new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(session.updatedAt))
+      : 'Not available';
+    $('deleteSessionError').hidden = true;
+    $('deleteSessionError').textContent = '';
+    $('deleteSessionDialog').showModal();
+    $('cancelDeleteSession').focus();
+  }
+
+  function closeSessionDeletion() {
+    if (state.deletingSessionId) return;
+    $('deleteSessionDialog').close();
+  }
+
+  $('cancelDeleteSession').addEventListener('click', closeSessionDeletion);
+  $('deleteSessionDialog').addEventListener('cancel', event => {
+    if (state.deletingSessionId) event.preventDefault();
+  });
+  $('deleteSessionDialog').addEventListener('close', () => { pendingDeleteSession = null; });
+
+  $('confirmDeleteSession').addEventListener('click', async () => {
+    const session = pendingDeleteSession;
+    if (!session || !state.authenticated || state.leaving || state.deletingSessionId) return;
+    const resumeId = text(session.resumeId);
+    if (!/^[a-f0-9]{24}$/i.test(resumeId)) return;
+    state.deletingSessionId = resumeId;
+    $('confirmDeleteSession').disabled = true;
+    $('cancelDeleteSession').disabled = true;
+    $('confirmDeleteSession').textContent = 'Deleting…';
+    $('deleteSessionError').hidden = true;
+    try {
+      const response = await fetch(`/api/resume/${encodeURIComponent(resumeId)}`, {
+        method: 'DELETE', headers: headers(),
+      });
+      if (unauthorized(response)) return;
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || result.deleted !== true || result.resumeId !== resumeId) {
+        throw new Error(text(result.error) || 'Could not delete this interview. Please try again.');
+      }
+      $('deleteSessionDialog').close();
+      pendingDeleteSession = null;
+      if (state.current?.id === resumeId) {
+        // The deleted session may still be open in a different workflow step.
+        // Reset pending saves before navigation so pagehide cannot recreate them.
+        draftManager.reset();
+        voiceRecorder?.cancelAll();
+        invalidateRequests();
+        window.location.reload();
+        return;
+      }
+      state.recentSessions = state.recentSessions.filter(item => item.resumeId !== resumeId);
+      renderRecentSessions();
+      const feedback = $('sessionDeleteFeedback');
+      feedback.hidden = false;
+      status('sessionDeleteFeedback', `Deleted interview for ${text(session.targetRole) || 'your role'} (${text(session.fileName) || 'resume'}).`, 'success');
+      // Refill the visible list if more than twelve sessions exist.
+      void loadRecentSessions();
+    } catch (error) {
+      $('deleteSessionError').hidden = false;
+      $('deleteSessionError').textContent = error.message || 'Could not delete this interview. Please try again.';
+    } finally {
+      state.deletingSessionId = '';
+      $('confirmDeleteSession').disabled = false;
+      $('cancelDeleteSession').disabled = false;
+      $('confirmDeleteSession').textContent = 'Delete interview';
+      renderRecentSessions();
+    }
+  });
+
+  function renderRecentSessions() {
+    const sessions = state.recentSessions;
+    const box = $('recentSessions');
+    const list = $('recentSessionsList');
+    const toggle = $('showAllSessions');
+    list.replaceChildren();
+    box.hidden = sessions.length === 0;
+    $('recentSessionsCount').textContent = `${sessions.length} recent session${sessions.length === 1 ? '' : 's'}`;
+    toggle.hidden = sessions.length <= 3;
+    toggle.textContent = state.sessionsExpanded ? 'Show fewer' : `View all (${sessions.length})`;
+    toggle.setAttribute('aria-expanded', String(state.sessionsExpanded));
+
+    for (const session of (state.sessionsExpanded ? sessions : sessions.slice(0, 3))) {
+      if (!/^[a-f0-9]{24}$/i.test(text(session.resumeId))) continue;
+      const row = node('li', '', 'recent-session-row');
+      const details = node('div', '', 'recent-session-info');
+      details.append(node('strong', text(session.targetRole) || 'Interview session', 'recent-session-role'));
+      details.append(node('span', text(session.fileName) || 'Resume', 'recent-session-file'));
+      const when = session.updatedAt && !Number.isNaN(Date.parse(session.updatedAt))
+        ? new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(session.updatedAt)) : '';
+      if (when) details.append(node('small', `Updated ${when}`, 'recent-session-date'));
+
+      const progressGroup = node('div', '', 'recent-session-progress-group');
+      const progress = session.progress;
+      if (progress && Number.isInteger(progress.answeredQuestions) && Number.isInteger(progress.totalQuestions) && progress.totalQuestions > 0) {
+        const answered = Math.max(0, Math.min(progress.totalQuestions, progress.answeredQuestions));
+        const prepared = Number.isInteger(progress.preparedQuestions) ? Math.max(0, progress.preparedQuestions) : 0;
+        const complete = answered >= progress.totalQuestions;
+        const statusLabel = complete ? 'All answered' : prepared ? 'In progress' : 'Not started';
+        const progressTop = node('div', '', 'recent-session-progress-top');
+        const badge = node('span', statusLabel, 'recent-session-badge');
+        if (complete) badge.dataset.status = 'complete';
+        progressTop.append(badge, node('span', `${answered}/${progress.totalQuestions} answered`, 'recent-session-progress-count'));
+        const bar = node('div', '', 'recent-session-progress');
+        bar.setAttribute('role', 'progressbar');
+        bar.setAttribute('aria-label', 'Questions answered');
+        bar.setAttribute('aria-valuemin', '0');
+        bar.setAttribute('aria-valuemax', String(progress.totalQuestions));
+        bar.setAttribute('aria-valuenow', String(answered));
+        bar.setAttribute('aria-valuetext', `${answered} of ${progress.totalQuestions} questions answered`);
+        const fill = node('div', '', 'recent-session-progress-fill');
+        fill.style.width = `${answered / progress.totalQuestions * 100}%`;
+        bar.append(fill);
+        progressGroup.append(progressTop, bar);
+      } else {
+        progressGroup.append(node('span', 'Saved interview', 'recent-session-badge'));
+      }
+      const action = node('button', 'Continue', 'btn btn-secondary recent-session-open');
+      action.type = 'button';
+      action.disabled = state.restoringSession || state.uploadBusy || Boolean(state.deletingSessionId);
+      action.setAttribute('aria-label', `Continue ${text(session.targetRole) || 'interview'} from ${text(session.fileName) || 'resume'}`);
+      action.addEventListener('click', () => { void restoreSession(session.resumeId); });
+      const deleteAction = node('button', '', 'btn recent-session-delete');
+      deleteAction.type = 'button';
+      deleteAction.title = 'Delete interview';
+      deleteAction.disabled = state.restoringSession || state.uploadBusy || Boolean(state.deletingSessionId);
+      deleteAction.setAttribute('aria-label', `Delete ${text(session.targetRole) || 'interview'} from ${text(session.fileName) || 'resume'}`);
+      deleteAction.append(recentSessionTrashIcon());
+      deleteAction.addEventListener('click', () => openSessionDeletion(session));
+      const actions = node('div', '', 'recent-session-actions');
+      actions.append(action, deleteAction);
+      row.append(recentSessionIcon(), details, progressGroup, actions);
+      list.append(row);
+    }
+  }
+
+  async function loadRecentSessions() {
+    if (!state.authenticated || state.leaving || state.sessionsLoading) return;
+    state.sessionsLoading = true;
+    try {
+      const response = await fetch('/api/resume', { headers: headers() });
+      if (unauthorized(response)) return;
+      if (!response.ok) throw new Error('Could not load saved interview sessions.');
+      const data = await response.json();
+      state.recentSessions = (Array.isArray(data.sessions) ? data.sessions : [])
+        .filter(session => /^[a-f0-9]{24}$/i.test(text(session?.resumeId))).slice(0, 12);
+      renderRecentSessions();
+    } catch {
+      // Keep previously loaded sessions available after a transient failure.
+      if (!state.recentSessions.length) {
+        $('recentSessions').hidden = true;
+      }
+    } finally {
+      state.sessionsLoading = false;
+    }
+  }
+
+  async function restoreSession(resumeId) {
+    if (state.restoringSession || state.uploadBusy || state.leaving || !state.authenticated) return;
+    if (!await draftManager.flushAll()) {
+      status('sessionStatus', 'Unsaved answers could not be stored. Retry saving before switching interviews.', 'error');
+      return;
+    }
+    state.restoringSession = true;
+    status('sessionStatus', 'Restoring your saved interview…');
+    document.querySelectorAll('.recent-session-open').forEach(button => { button.disabled = true; });
+    try {
+      const response = await fetch(`/api/resume/${encodeURIComponent(resumeId)}/session`, { headers: headers() });
+      if (unauthorized(response)) return;
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.resumeId !== resumeId || !data.parsedResume) {
+        throw new Error(text(data.error) || 'Could not restore this interview.');
+      }
+      // Switch only after the new session is successfully retrieved.
+      voiceRecorder?.cancelAll();
+      state.uploadId++; state.questionId++;
+      questionRequest?.abort(); uploadRequest?.abort();
+      for (const request of answerRequests.values()) request.abort();
+      answerRequests.clear(); draftManager.reset();
+      const snapshot = {
+        file: { name: text(data.fileName) || 'Resume' },
+        targetRole: text(data.targetRole) || 'Software Engineer (General)',
+        requiredSkillset: strings(data.requiredSkillset), interviewType: 'Technical',
+      };
+      state.current = { id: resumeId, snapshot };
+      state.categoryQuestions = Object.create(null); state.questionPositions = Object.create(null);
+      state.categoryErrors = Object.create(null); state.categoryInsufficient = Object.create(null);
+      state.answerDrafts = Object.create(null); state.answerBusy = Object.create(null); state.answerErrors = Object.create(null);
+      state.practiceLoading = false; state.practiceLoadError = ''; state.practiceLoadedFor = '';
+      state.categoryWorkflowEntered = true; state.selectedCategory = questionCategories[0].id;
+      clearFile();
+      applySavedSetup(snapshot);
+      renderResults(data, snapshot);
+      await loadPractice();
+      setStep(2);
+      status('sessionStatus', 'Saved interview restored.', 'success');
+      focusSection($('questionsStageTitle'));
+    } catch (err) {
+      status('sessionStatus', err.message || 'Could not restore interview.', 'error');
+    } finally {
+      state.restoringSession = false;
+      document.querySelectorAll('.recent-session-open').forEach(button => { button.disabled = false; });
+    }
+  }
+
   function selectTab(index, focus = false) {
     tabs.forEach((tab, i) => {
       tab.setAttribute('aria-selected', String(i === index)); tab.tabIndex = i === index ? 0 : -1;
@@ -721,6 +1110,10 @@
   }
   $('editSetup').addEventListener('click', () => { expandSetup($('setupForm').hidden); if (!$('setupForm').hidden) focusSection($('setupTitle')); });
   $('stepResume').addEventListener('click', () => { expandSetup(); focusSection($('setupTitle')); });
+  $('showAllSessions').addEventListener('click', () => {
+    state.sessionsExpanded = !state.sessionsExpanded;
+    renderRecentSessions();
+  });
   $('stepAnalysis').addEventListener('click', () => { selectTab(0); focusSection($('resultsTitle')); });
   $('stepQuestions').addEventListener('click', () => {
     if ($('stepQuestions').disabled || !state.current) return;
@@ -1062,9 +1455,19 @@
     });
     renderSelectedSkills();
     $('setupHelp').textContent = 'Choose a PDF, select a target role, and add at least one required skill.';
+    return function applySavedSetup(snapshot) {
+      roleInput.value = text(snapshot.targetRole);
+      lastRoleValue = roleInput.value.trim();
+      state.requiredSkillset = strings(snapshot.requiredSkillset).slice(0, 20);
+      search.value = '';
+      renderSelectedSkills();
+      renderSkillSuggestions('');
+      suggestions.hidden = true;
+      syncControls();
+    };
   }
 
-  installInterviewFields();
+  const applySavedSetup = installInterviewFields();
 
   function contextLabel(snapshot) {
     const skills = Array.isArray(snapshot.requiredSkillset) ? snapshot.requiredSkillset.join(', ') : '';
@@ -1074,32 +1477,32 @@
     ].filter(Boolean).join(' / ');
   }
 
-  function renderRequiredSkillCoverage(snapshot, parsedSkills) {
-    const listed = strings(parsedSkills);
+  function renderRequiredSkillCoverage(snapshot, parsed) {
     const selected = strings(snapshot.requiredSkillset);
     const container = $('requirementCoverage');
     const gapPanel = $('requirementGaps');
     container.replaceChildren(); gapPanel.replaceChildren();
-    const normalized = input => text(input).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const coverage = window.ResumeSkillCoverage.requiredSkillCoverage(selected, parsed);
     let mentions = 0;
     const notMentioned = [];
-    for (const skill of selected) {
-      const mentioned = listed.some(item => normalized(item) === normalized(skill));
+    for (const { skill, source: evidenceSource } of coverage) {
+      const mentioned = evidenceSource !== 'not-mentioned';
       mentions += Number(mentioned);
       if (!mentioned) notMentioned.push(skill);
+      const label = evidenceSource === 'skills' ? 'Listed skill' : evidenceSource === 'coursework' ? 'Listed coursework' : 'Not explicitly mentioned';
       const row = node('div', '', 'ri-requirement-row');
-      row.append(node('strong', skill), node('span', mentioned ? 'Mentioned in resume' : 'Not explicitly mentioned', mentioned ? 'ri-covered' : 'ri-uncovered'));
+      row.append(node('strong', skill), node('span', label, mentioned ? 'ri-covered' : 'ri-uncovered'));
       container.append(row);
     }
     if (!selected.length) empty(container, 'No required skills were selected.');
-    const summary = node('p', `${mentions} of ${selected.length} selected required skills are explicitly mentioned in the resume.`, 'ri-coverage-summary');
+    const summary = node('p', `${mentions} of ${selected.length} selected requirements are mentioned in the resume's skills or coursework.`, 'ri-coverage-summary');
     gapPanel.append(summary);
     if (notMentioned.length) {
       gapPanel.append(node('p', 'Prioritize preparation for these requirements:', 'ri-supporting'));
       const list = node('ul', '', 'pill-list');
       notMentioned.forEach(item => list.append(node('li', item)));
       gapPanel.append(list);
-    } else if (selected.length) gapPanel.append(node('p', 'All selected skill names appear in the resume, but interviews should still assess practical understanding.', 'ri-supporting'));
+    } else if (selected.length) gapPanel.append(node('p', 'All selected requirements are mentioned. Practical understanding still needs to be assessed.', 'ri-supporting'));
   }
 
   function renderResults(data, snapshot) {
@@ -1121,7 +1524,7 @@
       $('analysisContent').append(section);
     }
     $('keySkills').replaceChildren(); textList($('keySkills'), parsed.skills, 'pill-list');
-    renderRequiredSkillCoverage(snapshot, parsed.skills);
+    renderRequiredSkillCoverage(snapshot, parsed);
     $('resumeFacts').replaceChildren();
     for (const [label, count] of [['Skills detected', strings(parsed.skills).length], ['Projects detected', records(parsed.projects).length], ['Experience entries', records(parsed.experience).length], ['PDF pages', Number.isFinite(data.pageCount) ? data.pageCount : null]]) {
       if (count === null) continue;
@@ -1152,11 +1555,11 @@
       const meta = [text(education.institution), text(education.year)].filter(Boolean).join(' / ');
       if (meta) entry.append(node('p', meta, 'small secondary'));
     });
+    if (strings(parsed.coursework).length) textList(detailsSection('Relevant coursework'), parsed.coursework, 'pill-list');
     textList(detailsSection('Certifications'), parsed.certifications);
     const warnings = strings(parsed.meta?.warnings);
     $('extractionNotes').hidden = !warnings.length; $('extractionNotes').open = false;
     $('extractionNotesList').replaceChildren(); warnings.forEach(warning => $('extractionNotesList').append(node('li', warning)));
-    $('rawJson').textContent = JSON.stringify(data, null, 2); $('technicalDetails').open = false;
     status('questionsStatus');
     $('prepareQuestions').textContent = 'Prepare interview questions';
     $('workspacePlaceholder').hidden = true; $('results').hidden = false;
@@ -1290,6 +1693,10 @@
       $('requiredSkillSearch').focus();
       return;
     }
+    if (!await draftManager.flushAll()) {
+      status('uploadStatus', 'Previous interview answers are not saved. Retry saving before starting another interview.', 'error');
+      return;
+    }
     const snapshot = {
       file: state.file,
       targetRole,
@@ -1298,12 +1705,12 @@
       // and ResumeContextBuilder continue to receive the field they expect.
       interviewType: 'Technical',
     };
+    voiceRecorder?.cancelAll();
     const id = ++state.uploadId;
     uploadRequest?.abort(); uploadRequest = new AbortController();
     state.questionId++; questionRequest?.abort(); state.categoryBusy = '';
     for (const request of answerRequests.values()) request.abort();
     answerRequests.clear();
-    state.answerBusy = Object.create(null); state.answerErrors = Object.create(null); state.answerDrafts = Object.create(null);
     status('questionsStatus');
     state.uploadBusy = true; status('uploadStatus'); syncControls();
     $('previousResultsNote').hidden = !state.current;
@@ -1329,6 +1736,7 @@
         status('uploadStatus', message, 'error'); return;
       }
       if (typeof data.resumeId !== 'string' || !data.parsedResume || typeof data.parsedResume !== 'object') throw new Error('response');
+      draftManager.reset();
       state.current = { id: data.resumeId, snapshot };
       state.categoryQuestions = Object.create(null); state.questionPositions = Object.create(null);
       state.categoryErrors = Object.create(null); state.categoryInsufficient = Object.create(null);
@@ -1337,6 +1745,7 @@
       state.categoryWorkflowEntered = false; state.selectedCategory = '';
       renderResults(data, snapshot);
       status('uploadStatus', 'Analysis ready. Your results are below.', 'success');
+      void loadRecentSessions();
     } catch (err) {
       if (id !== state.uploadId || state.leaving || err.name === 'AbortError') return;
       status('uploadStatus', 'We could not complete the request. Check your connection and try again. Any previous results are still available.', 'error');
@@ -1353,7 +1762,7 @@
       state.leaving = true; invalidateRequests(); $('workspace').hidden = true; window.location.reload();
     }
   });
-  window.addEventListener('pagehide', () => { state.leaving = true; invalidateRequests(); $('workspace').hidden = true; });
+  window.addEventListener('pagehide', () => { savePendingOnExit(); state.leaving = true; invalidateRequests(); $('workspace').hidden = true; });
   window.addEventListener('pageshow', event => { if (event.persisted) window.location.reload(); });
   verifyAccess();
 })();

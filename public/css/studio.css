@@ -391,3 +391,20 @@ html[data-theme="light"] .ri-studio .workflow button:disabled .workflow-state {
   height: 26px;
   flex-shrink: 0;
 }
+
+/* Visible, accessible upload validation text in both themes. */
+.ri-studio #fileError:not(:empty) {
+  color: #ffb4b4;
+  background: #35212b;
+  border: 1px solid #8f4654;
+  border-radius: 8px;
+  padding: 10px 12px;
+  line-height: 1.5;
+  margin-top: 12px;
+}
+.ri-studio #fileError:empty { display: none; }
+html[data-theme="light"] .ri-studio #fileError:not(:empty) {
+  color: #9b1c31;
+  background: #fce8ec;
+  border-color: #c66a7d;
+}

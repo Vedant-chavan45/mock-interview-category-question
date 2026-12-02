@@ -11,10 +11,11 @@ const questionGeneratorService = require('../services/questionGeneratorService')
 const answerEvaluationService = require('../services/answerEvaluationService');
 const { getQuestionCategory } = require('../services/questionCategories');
 const { detectCoveredSkills, normalizeHistory, buildCoverageLedger } = require('../services/questionRotationService');
+const { MAX_ANSWER_LENGTH, revisionOf, questionGuard, validateDraftBody } = require('../services/practiceAnswerState');
+const { summarizeSessionProgress } = require('../services/sessionProgress');
 
 const activeCategoryGenerations = new Set();
 const activeAnswerEvaluations = new Set();
-const MAX_ANSWER_LENGTH = 8000;
 const MAX_REQUIRED_SKILLS = 20;
 const MAX_SKILL_LENGTH = 80;
 
@@ -223,6 +224,112 @@ async function getPractice(req, res) {
   }
 }
 
+// Recent resumes are scoped to the authenticated owner; no raw resume text is
+// included in the listing. Sessions can be resumed across browser restarts.
+async function listSessions(req, res) {
+  try {
+    if (!mongoose.isObjectIdOrHexString(req.user.id)) return res.status(401).json({ error: 'Invalid user identity.' });
+    const rows = await Resume.find({ userId: req.user.id })
+      .sort({ updatedAt: -1, _id: -1 }).limit(12)
+      .select('file.originalName resumeContext.targetRole resumeContext.requiredSkillset practice.categories createdAt updatedAt')
+      .lean();
+    return res.json({ sessions: rows.map(row => ({
+      resumeId: String(row._id),
+      fileName: row.file?.originalName || 'Resume',
+      targetRole: row.resumeContext?.targetRole || 'Not specified',
+      requiredSkillset: row.resumeContext?.requiredSkillset || [],
+      progress: summarizeSessionProgress(row.practice),
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    })) });
+  } catch {
+    console.error('[resumeController.listSessions] Session lookup failed.');
+    return res.status(500).json({ error: 'Could not list saved interviews.' });
+  }
+}
+
+// A single Resume document owns its analysis and all embedded interview practice.
+// Deleting this owner-scoped document removes the whole interview atomically.
+async function deleteSession(req, res) {
+  if (!mongoose.isObjectIdOrHexString(req.user?.id)) {
+    return res.status(401).json({ error: 'Invalid user identity.' });
+  }
+  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+    return res.status(404).json({ error: 'Interview session not found.' });
+  }
+  try {
+    const result = await Resume.deleteOne({ _id: req.params.id, userId: req.user.id });
+    if (!result.deletedCount) return res.status(404).json({ error: 'Interview session not found.' });
+    return res.json({ deleted: true, resumeId: req.params.id });
+  } catch {
+    console.error('[resumeController.deleteSession] Session deletion failed.');
+    return res.status(500).json({ error: 'Could not delete this interview. Try again.' });
+  }
+}
+
+async function getSession(req, res) {
+  try {
+    const record = await findOwnedResume(req);
+    if (!record) return res.status(404).json({ error: 'Interview session not found.' });
+    return res.json({
+      resumeId: String(record._id),
+      fileName: record.file?.originalName || 'Resume',
+      targetRole: record.resumeContext?.targetRole || 'Not specified',
+      requiredSkillset: record.resumeContext?.requiredSkillset || [],
+      pageCount: record.pageCount,
+      parsedResume: record.parsedResume,
+      analysis: record.analysis,
+    });
+  } catch {
+    console.error('[resumeController.getSession] Session lookup failed.');
+    return res.status(500).json({ error: 'Could not restore the interview.' });
+  }
+}
+
+async function saveAnswerDraft(req, res) {
+  const category = getQuestionCategory(req.params.category);
+  if (!category) return res.status(400).json({ error: 'Unsupported question category.' });
+  const questionIndex = Number(req.params.questionIndex);
+  if (!Number.isInteger(questionIndex) || questionIndex < 0 || questionIndex >= 6) {
+    return res.status(400).json({ error: 'Question index must be between 0 and 5.' });
+  }
+  const invalid = validateDraftBody(req.body);
+  if (invalid) return res.status(req.body?.answer?.length > MAX_ANSWER_LENGTH ? 413 : 400).json({ error: invalid });
+  try {
+    const record = await findOwnedResume(req);
+    if (!record) return res.status(404).json({ error: 'Resume not found.' });
+    const categoryKey = `${req.user.id}:${req.params.id}:${category.id}`;
+    if (activeCategoryGenerations.has(categoryKey)) return res.status(409).json({ error: 'Category regeneration is in progress.' });
+    const practice = record.practice?.categories?.[category.id];
+    if (practice?.status !== 'ready' || !Array.isArray(practice.questions) || practice.questions.length !== 6) {
+      return res.status(409).json({ error: 'Generate interview questions before saving an answer.' });
+    }
+    const question = practice.questions[questionIndex];
+    if (!question || question.question !== req.body.question || revisionOf(question) !== req.body.revision) {
+      return res.status(409).json({ errorCode: 'stale-answer', error: 'This question or answer has changed in another tab. Copy your draft and reopen the saved interview.' });
+    }
+    const oldAnswer = typeof question.answer === 'string' ? question.answer : '';
+    if (oldAnswer === req.body.answer) {
+      return res.json({ answer: oldAnswer, revision: revisionOf(question), evaluation: question.evaluation || null });
+    }
+    const path = `practice.categories.${category.id}.questions.${questionIndex}`;
+    const update = await Resume.updateOne({
+      _id: req.params.id, userId: req.user.id, ...questionGuard(path, question),
+    }, { $set: {
+      [`${path}.answer`]: req.body.answer,
+      [`${path}.answerRevision`]: revisionOf(question) + 1,
+      [`${path}.evaluation`]: null,
+    } });
+    if (!update.matchedCount) {
+      return res.status(409).json({ errorCode: 'stale-answer', error: 'Your answer changed in another tab. Copy your draft and reopen the interview.' });
+    }
+    return res.json({ answer: req.body.answer, revision: revisionOf(question) + 1, evaluation: null });
+  } catch {
+    console.error('[resumeController.saveAnswerDraft] Draft persistence failed.');
+    return res.status(500).json({ error: 'Could not save your answer. Your text is still in this tab; retry saving.' });
+  }
+}
+
 // The older mixed-question demo endpoint is kept for compatibility.
 async function getQuestions(req, res) {
   try {
@@ -356,7 +463,7 @@ async function generateCategoryQuestions(req, res) {
         status: result.status,
         metrics: result.metrics,
         generatedAt: new Date(),
-        questions: result.questions.map((question) => ({ ...question, answer: '', evaluation: null })),
+        questions: result.questions.map((question) => ({ ...question, answer: '', answerRevision: 0, evaluation: null })),
         skillsCovered,
         coverage,
         coverageLedger: buildCoverageLedger(historicalSets, record.resumeContext.requiredSkillset, result.questions, generationNumber),
@@ -408,11 +515,14 @@ async function evaluateAnswer(req, res) {
   }
   const body = req.body;
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
-      Object.keys(body).some((key) => key !== 'answer') || typeof body.answer !== 'string') {
-    return res.status(400).json({ error: 'Submit an answer as a text string.' });
+      Object.keys(body).some(key => !['answer', 'revision', 'question'].includes(key)) ||
+      typeof body.answer !== 'string' ||
+      (body.revision !== undefined && (!Number.isSafeInteger(body.revision) || body.revision < 0)) ||
+      (body.question !== undefined && (typeof body.question !== 'string' || !body.question.trim()))) {
+    return res.status(400).json({ error: 'Submit an answer as a text string, with an optional question and revision.' });
   }
-  const answer = body.answer.trim();
-  if (!answer) return res.status(400).json({ error: 'Enter an answer before requesting evaluation.' });
+  const answer = body.answer;
+  if (!answer.trim()) return res.status(400).json({ error: 'Enter an answer before requesting evaluation.' });
   if (answer.length > MAX_ANSWER_LENGTH) {
     return res.status(413).json({ error: `Answers must be ${MAX_ANSWER_LENGTH} characters or fewer.` });
   }
@@ -433,7 +543,11 @@ async function evaluateAnswer(req, res) {
     if (!question || typeof question.question !== 'string' || !question.question.trim()) {
       return res.status(404).json({ error: 'Question not found.' });
     }
-
+    let revision = revisionOf(question);
+    if ((body.revision !== undefined && body.revision !== revision) ||
+        (body.question !== undefined && body.question !== question.question)) {
+      return res.status(409).json({ errorCode: 'stale-answer', error: 'The question or answer was updated elsewhere. Reload the saved interview before evaluating.' });
+    }
     const evaluationKey = `${categoryKey}:${questionIndex}`;
     if (activeAnswerEvaluations.has(evaluationKey)) {
       return res.status(409).json({ error: 'This answer is already being evaluated.' });
@@ -441,69 +555,63 @@ async function evaluateAnswer(req, res) {
     activeAnswerEvaluations.add(evaluationKey);
     const questionPath = `practice.categories.${category.id}.questions.${questionIndex}`;
     try {
-      const result = await answerEvaluationService.evaluateAnswer({
-        question: question.question,
-        answer,
-        categoryLabel: category.label,
-        categoryId: category.id,
-        resumeContext: record.resumeContext,
-      });
-      const evaluation = {
-        score: result.score,
-        relevance: result.relevance,
-        evidence: result.evidence,
-        feedback: result.feedback,
-        strengths: result.strengths,
-        improvements: result.improvements,
-        model: result.model,
-        evaluatedAt: new Date(),
-      };
-      // Match the exact question text while writing so an evaluation that raced
-      // with regeneration cannot be attached to a different question at this index.
-      const update = await Resume.updateOne({
-        _id: req.params.id,
-        userId: req.user.id,
-        [`${questionPath}.question`]: question.question,
-      }, {
-        $set: {
+      // Persist the current answer BEFORE calling an external model. Changing
+      // the text invalidates the older score immediately, even if AI is down.
+      const current = { ...question };
+      if (answer !== (typeof current.answer === 'string' ? current.answer : '')) {
+        const update = await Resume.updateOne({
+          _id: req.params.id, userId: req.user.id, ...questionGuard(questionPath, current),
+        }, { $set: {
           [`${questionPath}.answer`]: answer,
-          [`${questionPath}.evaluation`]: evaluation,
-        },
-      });
-      if (update.matchedCount === 0) {
-        return res.status(409).json({ error: 'This question changed while the answer was being evaluated. Please review the latest question and try again.' });
+          [`${questionPath}.answerRevision`]: revision + 1,
+          [`${questionPath}.evaluation`]: null,
+        } });
+        if (!update.matchedCount) return res.status(409).json({ errorCode: 'stale-answer', error: 'The answer changed in another tab. Reload the saved interview.' });
+        revision += 1;
+        current.answer = answer;
+        current.answerRevision = revision;
       }
-      return res.json({ category: category.id, questionIndex, answer, evaluation });
-    } catch (err) {
-      // Preserve the candidate's answer even when AI inference is offline or returns
-      // malformed output, so they can retry without losing what they typed.
+      let result;
       try {
-        const draftUpdate = await Resume.updateOne({
-          _id: req.params.id, userId: req.user.id, [`${questionPath}.question`]: question.question,
-        }, { $set: { [`${questionPath}.answer`]: answer } });
-        if (draftUpdate.matchedCount === 0) {
-          return res.status(409).json({ error: 'This question changed while the answer was being evaluated. Please review the latest question and try again.' });
-        }
-      } catch {
-        return res.status(500).json({ error: 'The answer could not be saved. Please try again.' });
+        result = await answerEvaluationService.evaluateAnswer({
+          question: question.question, answer,
+          categoryLabel: category.label, categoryId: category.id,
+          resumeContext: record.resumeContext,
+        });
+      } catch (err) {
+        const safeCode = String(err?.code || 'EVALUATION_FAILED').replace(/[^A-Z0-9_-]/gi, '').slice(0, 60);
+        console.error(`[resumeController.evaluateAnswer] category=${category.id} questionIndex=${questionIndex} code=${safeCode}`);
+        const invalidModelResponse = safeCode.startsWith('EVALUATION_INVALID') || safeCode === 'EVALUATION_EMPTY_RESPONSE';
+        const rateLimited = safeCode === 'GROQ_RATE_LIMITED';
+        return res.status(invalidModelResponse ? 502 : rateLimited ? 429 : 503).json({
+          errorCode: invalidModelResponse ? 'invalid-evaluation' : rateLimited ? 'ai-rate-limited' : 'evaluation-unavailable',
+          answerSaved: true,
+          revision,
+          error: invalidModelResponse
+            ? 'The AI response did not meet evidence and scoring validation. Your answer was saved; retry evaluation.'
+            : rateLimited ? 'AI usage limit reached. Your answer was saved; retry after the quota resets.'
+              : 'Answer saved, but AI evaluation is temporarily unavailable. Retry when the provider is available.',
+        });
       }
-      const safeCode = String(err?.code || 'EVALUATION_FAILED').replace(/[^A-Z0-9_-]/gi, '').slice(0, 60);
-      console.error(`[resumeController.evaluateAnswer] category=${category.id} questionIndex=${questionIndex} code=${safeCode}`);
-      const invalidModelResponse = safeCode.startsWith('EVALUATION_INVALID') || safeCode === 'EVALUATION_EMPTY_RESPONSE';
-      const rateLimited = safeCode === 'GROQ_RATE_LIMITED';
-      return res.status(invalidModelResponse ? 502 : rateLimited ? 429 : 503).json({
-        errorCode: invalidModelResponse ? 'invalid-evaluation' : rateLimited ? 'ai-rate-limited' : 'evaluation-unavailable',
-        error: invalidModelResponse
-          ? 'The AI returned an evaluation that could not be validated. Please try again.'
-          : rateLimited ? 'Free AI usage limit reached. Wait for your provider quota to reset, then retry.'
-            : 'Answer evaluation is temporarily unavailable. Check the selected AI provider and retry.',
-      });
+      const evaluation = {
+        score: result.score, relevance: result.relevance, evidence: result.evidence,
+        feedback: result.feedback, strengths: result.strengths,
+        improvements: result.improvements, model: result.model, evaluatedAt: new Date(),
+      };
+      // Do not attach a late evaluation to a newer draft from another tab.
+      const update = await Resume.updateOne({
+        _id: req.params.id, userId: req.user.id, ...questionGuard(questionPath, current),
+      }, { $set: { [`${questionPath}.evaluation`]: evaluation } });
+      if (!update.matchedCount) {
+        return res.status(409).json({ errorCode: 'stale-answer', error: 'Your answer changed during evaluation. The old evaluation was discarded; reload the saved answer.' });
+      }
+      return res.json({ category: category.id, questionIndex, answer, revision, evaluation });
     } finally {
       activeAnswerEvaluations.delete(evaluationKey);
     }
   } catch {
     console.error('[resumeController.evaluateAnswer] Resume lookup or persistence failed.');
-    return res.status(500).json({ error: 'Failed to evaluate the answer.' });
+    return res.status(500).json({ error: 'Failed to save or evaluate the answer.' });
   }
 }
 
@@ -513,6 +621,10 @@ module.exports = {
   getResume,
   getContext,
   getPractice,
+  listSessions,
+  getSession,
+  deleteSession,
+  saveAnswerDraft,
   getQuestions,
   generateCategoryQuestions,
   evaluateAnswer,

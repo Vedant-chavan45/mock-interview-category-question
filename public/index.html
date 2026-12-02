@@ -8,27 +8,16 @@
   <link rel="stylesheet" href="/css/base.css" />
   <link rel="stylesheet" href="/css/app.css" />
   <link rel="stylesheet" href="/css/studio.css" />
+  <link rel="stylesheet" href="/css/recovery.css" />
+  <link rel="stylesheet" href="/css/continue-interviews.css" />
   <script src="/js/studioTheme.js" defer></script>
+  <script src="/js/answerDraftPersistence.js" defer></script>
+  <script src="/js/resumeSkillCoverage.js" defer></script>
   <script src="/js/app.js" defer></script>
 </head>
 <body class="ri-studio">
 <a class="skip-link" href="#main">Skip to main content</a>
-<header class="app-header"><div class="header-inner"><a href="/" class="brand" aria-label="Resume Intelligence home">
-<span class="brand-mark" aria-hidden="true">
-  <svg viewBox="0 0 24 24" fill="none"
-       xmlns="http://www.w3.org/2000/svg">
-    <path
-      d="M12 2C13.3 8.2 15.8 10.7 22 12
-         C15.8 13.3 13.3 15.8 12 22
-         C10.7 15.8 8.2 13.3 2 12
-         C8.2 10.7 10.7 8.2 12 2Z"
-      stroke="currentColor"
-      stroke-width="2"
-      stroke-linejoin="round"
-    />
-  </svg>
-</span>
-<span class="brand-wordmark"><strong>Resume Intelligence</strong><small>INTERVIEW STUDIO</small></span></a><div class="user-actions"><button id="themeToggle" type="button" class="theme-toggle" aria-label="Switch to light mode" aria-pressed="false" hidden><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" width="17" height="17"><path d="M19.2 15.2A8 8 0 0 1 8.8 4.8 8 8 0 1 0 19.2 15.2Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="themeToggleLabel">Light mode</span></button><span id="userGreeting"></span><button id="logoutBtn" type="button" class="btn btn-quiet">Log out <span aria-hidden="true">↗</span></button></div></div></header>
+<header class="app-header"><div class="header-inner"><a href="/" class="brand" aria-label="Resume Intelligence home"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 2C13.3 8.2 15.8 10.7 22 12 C15.8 13.3 13.3 15.8 12 22 C10.7 15.8 8.2 13.3 2 12 C8.2 10.7 10.7 8.2 12 2Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></span><span class="brand-wordmark"><strong>Resume Intelligence</strong><small>INTERVIEW STUDIO</small></span></a><div class="user-actions"><button id="themeToggle" type="button" class="theme-toggle" aria-label="Switch to light mode" aria-pressed="false" hidden><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" width="17" height="17"><path d="M19.2 15.2A8 8 0 0 1 8.8 4.8 8 8 0 1 0 19.2 15.2Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="themeToggleLabel">Light mode</span></button><span id="userGreeting"></span><button id="logoutBtn" type="button" class="btn btn-quiet">Log out <span aria-hidden="true">↗</span></button></div></div></header>
 <main id="main" class="app-main" data-ri-step="1" tabindex="-1">
   <div class="page-heading"><div><span class="eyebrow">RESUME INTELLIGENCE / WORKSPACE</span><h1>Your interview workspace</h1><p>One clear path from your resume to focused interview preparation.</p></div><span class="workspace-step-caption">A MORE FOCUSED WAY TO PREPARE</span></div>
   <section id="accessPanel" class="panel access-panel" aria-label="Account verification"><p id="accessStatus" role="status" aria-live="polite">Verifying your sign-in...</p><button type="button" id="retryAccess" class="btn btn-secondary" hidden>Retry connection</button></section>
@@ -59,6 +48,35 @@
       <div id="processing" class="processing" hidden><div class="status" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><div><strong>Processing resume</strong><p>Uploading your PDF, extracting its text, analyzing your experience and preparing interview context. This may take a moment.</p></div></div><ol class="processing-stages"><li>Resume selected</li><li><strong>Processing resume</strong></li><li>Analysis ready when processing completes</li></ol></div>
       <p id="uploadStatus" class="status" role="status" aria-live="polite"></p>
     </section>
+    <section id="recentSessions" class="recent-sessions" aria-labelledby="recentSessionsTitle" hidden>
+      <div class="recent-sessions-heading">
+        <div><span class="eyebrow">CONTINUE PRACTICING</span><h2 id="recentSessionsTitle">Continue your interviews</h2><p class="helper">Pick up a saved session where you left off.</p></div>
+        <div class="recent-sessions-tools"><span id="recentSessionsCount" class="recent-session-count"></span><button id="showAllSessions" type="button" class="btn btn-quiet recent-sessions-toggle" aria-controls="recentSessionsList" aria-expanded="false" hidden>View all</button></div>
+      </div>
+      <ul id="recentSessionsList" class="recent-sessions-list"></ul>
+      <p id="sessionStatus" class="status" role="status" aria-live="polite"></p>
+    </section>
+    <p id="sessionDeleteFeedback" class="status session-delete-feedback" role="status" aria-live="polite" hidden></p>
+    <dialog id="deleteSessionDialog" class="interview-delete-dialog" aria-labelledby="deleteSessionTitle" aria-describedby="deleteSessionDescription">
+      <div class="delete-session-dialog-body">
+        <div class="delete-session-dialog-heading">
+          <span class="delete-session-dialog-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6.5 7l.8 13h9.4l.8-13M10 11v5M14 11v5"/></svg></span>
+          <div><span class="eyebrow">PERMANENT DELETION</span><h2 id="deleteSessionTitle">Delete this interview?</h2></div>
+        </div>
+        <p id="deleteSessionDescription" class="delete-session-description">This permanently removes the resume analysis, generated questions, saved answers, and evaluation results for this interview. This action cannot be undone.</p>
+        <dl class="delete-session-details">
+          <div><dt>Target role</dt><dd id="deleteSessionRole"></dd></div>
+          <div><dt>Resume</dt><dd id="deleteSessionFile"></dd></div>
+          <div><dt>Saved progress</dt><dd id="deleteSessionProgress"></dd></div>
+          <div><dt>Last updated</dt><dd id="deleteSessionUpdated"></dd></div>
+        </dl>
+        <p id="deleteSessionError" class="status status-error" role="alert" hidden></p>
+        <div class="delete-session-dialog-actions">
+          <button id="cancelDeleteSession" type="button" class="btn btn-secondary">Cancel</button>
+          <button id="confirmDeleteSession" type="button" class="btn delete-session-confirm">Delete interview</button>
+        </div>
+      </div>
+    </dialog>
     <section id="workspacePlaceholder" class="workspace-placeholder" aria-labelledby="placeholderTitle"><h2 id="placeholderTitle">A clearer picture of your experience</h2><p>Your analysis, parsed resume and personalized questions will appear here after you analyze a resume.</p></section>
     <section id="results" aria-labelledby="resultsTitle" hidden>
       <div id="resumeWorkspaceSummary" class="results-header"><p class="eyebrow">STEP 02 / YOUR ANALYSIS</p><h2 id="resultsTitle" tabindex="-1">Your results</h2><p id="resultsContext" class="results-context"></p><p id="resultsFile" class="results-context"></p></div>
@@ -72,7 +90,7 @@
       <div id="overviewPanel" class="tabpanel" role="tabpanel" aria-labelledby="tabOverview" tabindex="0">
         <div class="overview-grid"><section class="panel content-panel" aria-labelledby="analysisTitle"><h3 id="analysisTitle">Your analysis</h3><div id="analysisSource" class="source-line"></div><p class="small secondary">Generated interpretation of your resume, separate from the extracted facts.</p><div id="analysisContent" class="analysis-group"></div></section><section class="panel content-panel" aria-labelledby="keySkillsTitle"><h3 id="keySkillsTitle">Skills from your resume</h3><div id="keySkills"></div><dl id="resumeFacts" class="facts"></dl><button id="viewDetails" type="button" class="btn btn-quiet full-width">Explore resume details</button><button id="prepareQuestions" type="button" class="btn btn-primary full-width">Prepare interview questions</button></section></div>
       </div>
-      <div id="requirementsPanel" class="tabpanel" role="tabpanel" aria-labelledby="tabRequirements" tabindex="0" hidden><div class="ri-requirements-grid"><section class="panel content-panel"><span class="eyebrow">ROLE EXPECTATIONS</span><h3>Required skill coverage</h3><p class="ri-supporting">These skills describe what the employer expects. A name appearing in a resume is not proof of proficiency.</p><div id="requirementCoverage"></div></section><section class="panel content-panel"><span class="eyebrow">PREPARATION PRIORITY</span><h3>Where to focus next</h3><div id="requirementGaps"></div><button type="button" id="prepareFromRequirements" class="btn btn-primary">Prepare interview questions</button></section></div></div>
+      <div id="requirementsPanel" class="tabpanel" role="tabpanel" aria-labelledby="tabRequirements" tabindex="0" hidden><div class="ri-requirements-grid"><section class="panel content-panel"><span class="eyebrow">ROLE EXPECTATIONS</span><h3>Required skill coverage</h3><p class="ri-supporting">These are employer requirements. Listed skills and relevant coursework indicate mentions, not verified proficiency.</p><div id="requirementCoverage"></div></section><section class="panel content-panel"><span class="eyebrow">PREPARATION PRIORITY</span><h3>Where to focus next</h3><div id="requirementGaps"></div><button type="button" id="prepareFromRequirements" class="btn btn-primary">Prepare interview questions</button></section></div></div>
       <div id="detailsPanel" class="tabpanel" role="tabpanel" aria-labelledby="tabDetails" tabindex="0" hidden><button id="backToOverview" type="button" class="btn btn-secondary back-overview">Back to Overview</button><details id="extractionNotes" class="panel" hidden><summary>Extraction notes</summary><ul id="extractionNotesList" class="small secondary"></ul></details><div id="resumeDetails" class="details-grid"></div></div>
       <section id="questionsPanel" class="question-workflow" aria-labelledby="questionsStageTitle" tabindex="-1" hidden>
         <div class="questions-toolbar"><div><p class="eyebrow">STEP 03 / INTERVIEW STUDIO</p><h3 id="questionsStageTitle">Interview Questions</h3><p id="questionContext" class="questions-context"></p></div><button id="backToAnalysis" type="button" class="btn btn-secondary">Back to Analysis</button></div>
@@ -95,7 +113,6 @@
           </section>
         </div>
       </section>
-      <details class="technical" id="technicalDetails"><summary>Technical details</summary><p class="small secondary">Original response for this resume analysis.</p><pre id="rawJson" tabindex="0" aria-label="Raw resume analysis response"></pre></details>
     </section>
   </div>
 </main>
